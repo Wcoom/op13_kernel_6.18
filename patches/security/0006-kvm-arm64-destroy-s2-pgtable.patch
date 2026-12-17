@@ -1,0 +1,65 @@
+From fead8a6bfc0e0000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: UPSTREAM/FROMGIT: KVM: arm64: Destroy stage-2 page-table in kvm_arch_destroy_vm() without freeing split_page_cache in flush_shadow_all()
+Source: https://android.googlesource.com/kernel/common/+/771780ac1f2d + https://android.googlesource.com/kernel/common/+/fead8a6bfc0e (folded for idempotent apply on ACK 6.18.68)
+
+---
+diff --git a/arch/arm64/include/asm/kvm_mmu.h b/arch/arm64/include/asm/kvm_mmu.h
+--- a/arch/arm64/include/asm/kvm_mmu.h
++++ b/arch/arm64/include/asm/kvm_mmu.h
+@@ -238,7 +238,6 @@ void kvm_stage2_wp_range(struct kvm_s2_mmu *mmu, phys_addr_t addr, phys_addr_t e
+ 
+ void stage2_unmap_vm(struct kvm *kvm);
+ int kvm_init_stage2_mmu(struct kvm *kvm, struct kvm_s2_mmu *mmu, unsigned long type);
+-void kvm_uninit_stage2_mmu(struct kvm *kvm);
+ void kvm_free_stage2_pgd(struct kvm_s2_mmu *mmu);
+ int kvm_phys_addr_ioremap(struct kvm *kvm, phys_addr_t guest_ipa,
+ 			  phys_addr_t pa, unsigned long size, bool writable);
+diff --git a/arch/arm64/kvm/arm.c b/arch/arm64/kvm/arm.c
+--- a/arch/arm64/kvm/arm.c
++++ b/arch/arm64/kvm/arm.c
+@@ -238,7 +238,7 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
+ 	return 0;
+ 
+ err_uninit_mmu:
+-	kvm_uninit_stage2_mmu(kvm);
++	kvm_free_stage2_pgd(&kvm->arch.mmu);
+ 	kvm_destroy_nested(kvm);
+ err_free_cpumask:
+ 	free_cpumask_var(kvm->arch.supported_cpus);
+@@ -289,6 +289,8 @@ void kvm_arch_destroy_vm(struct kvm *kvm)
+ 	if (is_protected_kvm_enabled())
+ 		pkvm_finalize_destroy_hyp_vm(kvm);
+ 
++	kvm_free_stage2_pgd(&kvm->arch.mmu);
++	kvm_mmu_free_memory_cache(&kvm->arch.mmu.split_page_cache);
+ 	kvm_destroy_mpidr_data(kvm);
+ 
+ 	kfree(kvm->arch.sysreg_masks);
+diff --git a/arch/arm64/kvm/mmu.c b/arch/arm64/kvm/mmu.c
+--- a/arch/arm64/kvm/mmu.c
++++ b/arch/arm64/kvm/mmu.c
+@@ -1029,12 +1029,6 @@ int kvm_init_stage2_mmu(struct kvm *kvm, struct kvm_s2_mmu *mmu, unsigned long t
+ 	return err;
+ }
+ 
+-void kvm_uninit_stage2_mmu(struct kvm *kvm)
+-{
+-	kvm_free_stage2_pgd(&kvm->arch.mmu);
+-	kvm_mmu_free_memory_cache(&kvm->arch.mmu.split_page_cache);
+-}
+-
+ static void stage2_unmap_memslot(struct kvm *kvm,
+ 				 struct kvm_memory_slot *memslot)
+ {
+diff --git a/arch/arm64/kvm/nested.c b/arch/arm64/kvm/nested.c
+--- a/arch/arm64/kvm/nested.c
++++ b/arch/arm64/kvm/nested.c
+@@ -1207,7 +1207,7 @@ void kvm_arch_flush_shadow_all(struct kvm *kvm)
+ 		if (!WARN_ON(atomic_read(&mmu->refcnt)))
+ 			kvm_free_stage2_pgd(mmu);
+ 	}
+-	kvm_uninit_stage2_mmu(kvm);
++	kvm_free_stage2_pgd(&kvm->arch.mmu);
+ }
+ 
+ /*

@@ -1,0 +1,56 @@
+From 09c67652b02c237dfc7f7fc4fcf1aee1e9d94f94 Mon Sep 17 00:00:00 2001
+Subject: FROMGIT: rust_binder: unregister shrinker if binderfs initialization fails
+Source: https://android.googlesource.com/kernel/common/+/09c67652b02c237dfc7f7fc4fcf1aee1e9d94f94
+
+---
+diff --git a/drivers/android/binder/page_range.rs b/drivers/android/binder/page_range.rs
+index 989e1ce..e58dd0f 100644
+--- a/drivers/android/binder/page_range.rs
++++ b/drivers/android/binder/page_range.rs
+@@ -103,6 +103,26 @@ pub(crate) fn register(&'static self, name: &CStr) -> Result<()> {
+ 
+         Ok(())
+     }
++
++    /// Unregister this shrinker and destroy its LRU.
++    ///
++    /// # Safety
++    ///
++    /// The shrinker must be registered. The caller must ensure it is
++    /// unregistered only once and that no `ShrinkablePageRange` can use it
++    /// during or after this call.
++    pub(crate) unsafe fn unregister(&'static self) {
++        // SAFETY: A successful register initialized list_lru and
++        // stored the registered shrinker in inner.
++        unsafe {
++            let shrinker = *self.inner.get();
++            if !shrinker.is_null() {
++                bindings::shrinker_free(shrinker);
++                self.inner.get().write(ptr::null_mut());
++            }
++            bindings::list_lru_destroy(self.list_lru.get());
++        }
++    }
+ }
+ 
+ /// A container that manages a page range in a vma.
+diff --git a/drivers/android/binder/rust_binder_main.rs b/drivers/android/binder/rust_binder_main.rs
+index f58ab70..630606b 100644
+--- a/drivers/android/binder/rust_binder_main.rs
++++ b/drivers/android/binder/rust_binder_main.rs
+@@ -361,7 +361,14 @@ fn init(_module: &'static kernel::ThisModule) -> Result<Self> {
+         BINDER_SHRINKER.register(kernel::c_str!("android-binder"))?;
+ 
+         // SAFETY: The module is being loaded, so we can initialize binderfs.
+-        unsafe { kernel::error::to_result(binderfs::init_rust_binderfs())? };
++        let ret = unsafe { binderfs::init_rust_binderfs() };
++        if ret != 0 {
++            // SAFETY: We registered the shrinker above. Binderfs registration
++            // did not succeed, so no Binder device was exposed and no page range
++            // can use the shrinker.
++            unsafe { BINDER_SHRINKER.unregister() };
++            return Err(Error::from_errno(ret));
++        }
+ 
+         Ok(Self {
+             _netlink: Some(netlink),

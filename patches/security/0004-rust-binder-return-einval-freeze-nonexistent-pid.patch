@@ -1,0 +1,20 @@
+From 3cabefb5b9d5a6365e8fc2b69f531e6f6baba6a1 Mon Sep 17 00:00:00 2001
+Subject: FROMGIT: rust_binder: return EINVAL on freeze for nonexistent PID
+Source: https://android.googlesource.com/kernel/common/+/3cabefb5b9d5a6365e8fc2b69f531e6f6baba6a1
+
+---
+diff --git a/drivers/android/binder/process.rs b/drivers/android/binder/process.rs
+index 6e8f7fe..b339162 100644
+--- a/drivers/android/binder/process.rs
++++ b/drivers/android/binder/process.rs
+@@ -1668,6 +1668,10 @@ fn ioctl_freeze(reader: &mut UserSliceReader) -> Result {
+         }
+     }
+ 
++    if procs.is_empty() {
++        return Err(EINVAL);
++    }
++
+     for proc in procs {
+         proc.ioctl_freeze(&info)?;
+     }

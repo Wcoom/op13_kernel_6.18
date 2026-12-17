@@ -16,27 +16,47 @@ export LC_ALL=C.UTF-8
 for CLANG_DIR in "$ROOT/toolchain/clang-r584948c/bin" /usr/lib/llvm-22/bin; do
 	[ -x "$CLANG_DIR/clang" ] && { PATH=$CLANG_DIR:$PATH; break; }
 done
+# local host tools (bindgen 0.72.1) and Rust 1.91.1 (matches ACK 6.18 RUSTC_VERSION without changing host default)
+[ -d "$ROOT/toolchain/host-tools/bin" ] && PATH=$ROOT/toolchain/host-tools/bin:$PATH
+export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-1.91.1}
+if [ -z "${LIBCLANG_PATH:-}" ]; then
+	for LDIR in /usr/lib/llvm-22/lib "$ROOT/toolchain/clang-r584948c/lib"; do
+		if ls "$LDIR"/libclang*.so* > /dev/null 2>&1; then
+			export LIBCLANG_PATH=$LDIR
+			break
+		fi
+	done
+fi
 # ccache in front of clang only (as `clang` on PATH: ccache finds the real one behind it)
 if [ "${USE_CCACHE:-1}" = 1 ] && command -v ccache > /dev/null; then
 	mkdir -p "$ROOT/toolchain/ccache-bin"
 	ln -sfn "$(command -v ccache)" "$ROOT/toolchain/ccache-bin/clang"
 	PATH=$ROOT/toolchain/ccache-bin:$PATH
+	export CCACHE_DIR=${CCACHE_DIR:-$ROOT/.ccache}
+	export CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-9G}
+	export CCACHE_COMPRESS=${CCACHE_COMPRESS:-true}
 	export CCACHE_BASEDIR=$ROOT CCACHE_NOHASHDIR=1 CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime
 fi
 export PATH
 export KBUILD_BUILD_HOST=build-host KBUILD_BUILD_USER=build-user KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP="Sat Nov 21 00:00:00 UTC 2026"
+# local host sysroot (e.g. libdw-dev headers/libs for gendwarfksyms without requiring host sudo apt)
+HOST_MAKE_EXTRA=()
+if [ -f "$ROOT/toolchain/host-sysroot/usr/include/elfutils/libdw.h" ]; then
+	HOST_MAKE_EXTRA=(
+		"HOSTCFLAGS=-I$ROOT/toolchain/host-sysroot/usr/include"
+		"HOSTLDFLAGS=-L$ROOT/toolchain/host-sysroot/usr/lib/x86_64-linux-gnu"
+	)
+fi
 # LOCALVERSION= (set, empty): the release is 6.18.<n> + CONFIG_LOCALVERSION, nothing appended
 # KCPPFLAGS: what Android's own builds give every compile, the kernel and each vendor module
 # (Kleaf's COMMON_KCFLAGS; the SoC repo's build.config.common): vendor code chooses its Android
 # paths by it -- qcacld's IOMMU setup, cnss, ... (KCPPFLAGS, not KCFLAGS: scripts set KCFLAGS)
-KMAKE=(make -C "$C" O="$O" ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION= KCPPFLAGS=-D__ANDROID_COMMON_KERNEL__)
-# the performance tuning's AutoFDO profile (perf/kernel.afdo, OP13_PERF=1; tools/perf_tune.py): for
-# the kernel's own build and its relink (build_gki.sh, build_bootimg.sh) only -- functions it has no
-# samples for count as cold, so modules built outside the tree do without it. The relink must pass it
-# too, or every object is rebuilt without it
+KMAKE=(make -C "$C" O="$O" ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION= KCPPFLAGS=-D__ANDROID_COMMON_KERNEL__ "${HOST_MAKE_EXTRA[@]}")
+# the performance tuning's AutoFDO profile (perf/kernel.afdo, OP13_PERF=1; tools/perf_tune.py):
+# off by default in this local build (OP13_PERF=0) to preserve official GKI hardening.
 AFDO=()
-if [ "${OP13_PERF:-1}" = 1 ]; then AFDO=(CLANG_AUTOFDO_PROFILE="$ROOT/perf/kernel.afdo"); fi
+if [ "${OP13_PERF:-0}" = 1 ]; then AFDO=(CLANG_AUTOFDO_PROFILE="$ROOT/perf/kernel.afdo"); fi
 
 # soc_autoconf OUT: the vendor configuration as code built outside the SoC tree must see it -- the SoC
 # build's evaluated options (src/soc/gen/autoconf_vendor.h; the kernel's own autoconf.h has none of

@@ -101,7 +101,7 @@ def codegen():
 
     # -O3 on the hot paths (per object, or the whole directory)
     o3 = {
-        "block": ["adios", "blk-cgroup"],
+        "block": ["blk-cgroup"],
         "drivers/android": ["binder", "binder_alloc"],
         "kernel/sched": ["fair", "core"],
         "mm": ["slub", "page_alloc", "memory", "filemap", "memcontrol", "memcontrol-v1", "rmap",

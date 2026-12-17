@@ -7,9 +7,9 @@ M="make -C $C O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 $*"
 $M gki_defconfig > "$O/../gki-config.log" 2>&1
 # kernel-own modules the stock second stage loads that gki_defconfig lacks (as the reference;
 # STM_PROTO_BASIC left out: it needs STM, which is a vendor module here)
-# the kernel's name: 6.18.<n>$KNAME (no "-4k", no git hash: scripts/env.sh passes LOCALVERSION= so
-# setlocalversion appends nothing)
-KNAME=-palaziks.ShiftPorts
+# the kernel's official ACK GKI name: 6.18.<n>-android17-6-4k (BRANCH=android17-6.18, KMI_GENERATION=6,
+# gki_defconfig's -4k; scripts/env.sh passes LOCALVERSION= so setlocalversion appends nothing)
+KNAME=-android17-6-4k
 GKI_MODS="MTD MTD_BLKDEVS MTD_BLOCK MTD_OOPS MTD_BLOCK2MTD MTD_OF_PARTS QCOM_PMIC_GLINK
 	  UCSI_PMIC_GLINK USB_EHSET_TEST_FIXTURE IR_SPI IIO_BUFFER_CB
 	  TLS PTP_1588_CLOCK_KVM DRM_LONTIUM_LT9611UXC COMMON_CLK_SCMI"
@@ -49,15 +49,21 @@ for c in $GKI_MODS; do args="$args -m $c"; done
 # addrtype" (transparent proxies, firewall scripts), IPv6 NAT and MASQUERADE (IPv6 tethering and
 # forwarding; IPv4's is in GKI), ipset with "-m set" (one set instead of thousands of rules)
 NF_SW="IP_NF_TARGET_TTL IP6_NF_TARGET_HL NETFILTER_XT_MATCH_ADDRTYPE IP6_NF_NAT IP6_NF_TARGET_MASQUERADE IP_SET IP_SET_HASH_IP IP_SET_HASH_NET IP_SET_HASH_IPPORT IP_SET_HASH_NETPORT IP_SET_LIST_SET NETFILTER_XT_SET"
+# BBRv3 + fq as default TCP congestion control / qdisc, and ALL block I/O schedulers disabled (default: none)
 $C/scripts/config --file "$O/.config" $args -d STATIC_USERMODEHELPER \
 	-e DEBUG_INFO_BTF -e MODULE_ALLOW_BTF_MISMATCH -e MEMCG_V1 \
 	-e RUST -e GENDWARFKSYMS -d MODULE_SIG_SHA1 -e MODULE_SIG_SHA256 --set-val LOG_BUF_SHIFT 18 \
 	-d HWMON -d CORESIGHT -e PID_IN_CONTEXTIDR -e CMDLINE_EXTEND -e KSU -e NOMOUNT -e FGETPRIORITY -e TMPFS_XATTR -e TMPFS_POSIX_ACL \
 	$(printf -- '-e %s ' $NF_SW) \
+	-e TCP_CONG_ADVANCED -e TCP_CONG_BBR -d DEFAULT_CUBIC -e DEFAULT_BBR --set-str DEFAULT_TCP_CONG bbr \
+	-e NET_SCH_DEFAULT -e NET_SCH_FQ -e NET_SCH_FQ_CODEL -e DEFAULT_FQ --set-str DEFAULT_NET_SCH fq \
+	-e INET_DIAG -e INET_TCP_DIAG \
+	-d MQ_IOSCHED_DEADLINE -d MQ_IOSCHED_KYBER -d IOSCHED_BFQ -d BFQ_GROUP_IOSCHED \
+	-d MQ_IOSCHED_ADIOS -d MQ_IOSCHED_DEFAULT_ADIOS \
 	--set-str LOCALVERSION "$KNAME" -d LOCALVERSION_AUTO
-# The performance tuning's configuration (perf/gki.conf, OP13_PERF=1, the default)
+# The performance tuning's configuration (perf/gki.conf, OP13_PERF=0 by default to preserve official GKI hardening)
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-PERF=${OP13_PERF:-1}
+PERF=${OP13_PERF:-0}
 # memcomp (OP13_MEMCOMP=1, perf/memcomp): no zram, so perf/gki.conf's zram switches cannot take: set
 # and checked without them, and perf/memcomp/gki.conf after it
 PCONF=$ROOT/perf/gki.conf
@@ -70,10 +76,21 @@ PERF_SW=
 [ "$PERF" = 1 ] && PERF_SW=$(grep -vE '^[[:space:]]*(#|$)' "$PCONF" | tr '\n' ' ')
 [ -n "$PERF_SW" ] && $C/scripts/config --file "$O/.config" $PERF_SW
 $M olddefconfig >> "$O/../gki-config.log" 2>&1
-CHECK="MEMCG_V1 RUST ASHMEM GENDWARFKSYMS DEBUG_INFO_DWARF5 DEBUG_INFO_BTF MODULE_ALLOW_BTF_MISMATCH MODULE_SIG_SHA256 CMDLINE_EXTEND KSU NOMOUNT FGETPRIORITY TMPFS_XATTR TMPFS_POSIX_ACL $NF_SW"
+CHECK="MEMCG_V1 RUST ASHMEM GENDWARFKSYMS DEBUG_INFO_DWARF5 DEBUG_INFO_BTF MODULE_ALLOW_BTF_MISMATCH MODULE_SIG_SHA256 CMDLINE_EXTEND KSU NOMOUNT FGETPRIORITY TMPFS_XATTR TMPFS_POSIX_ACL TCP_CONG_ADVANCED TCP_CONG_BBR DEFAULT_BBR NET_SCH_DEFAULT NET_SCH_FQ DEFAULT_FQ INET_DIAG INET_TCP_DIAG $NF_SW"
 for c in $CHECK; do
 	grep -q "^CONFIG_$c=y" "$O/.config" || { echo "config_gki: CONFIG_$c did not take"; exit 1; }
 done
+grep -qx "CONFIG_LOCALVERSION=\"$KNAME\"" "$O/.config" || { echo "config_gki: LOCALVERSION mismatch"; exit 1; }
+grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' "$O/.config" || { echo "config_gki: DEFAULT_TCP_CONG is not bbr"; exit 1; }
+grep -qx 'CONFIG_DEFAULT_NET_SCH="fq"' "$O/.config" || { echo "config_gki: DEFAULT_NET_SCH is not fq"; exit 1; }
+for iosched in MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER IOSCHED_BFQ BFQ_GROUP_IOSCHED MQ_IOSCHED_ADIOS; do
+	! grep -qE "^CONFIG_$iosched=[ym]" "$O/.config" || { echo "config_gki: I/O scheduler CONFIG_$iosched is still enabled"; exit 1; }
+done
+if [ "$PERF" = 0 ]; then
+	for h in CFI FORTIFY_SOURCE STACKPROTECTOR_STRONG UBSAN; do
+		grep -q "^CONFIG_$h=y" "$O/.config" || { echo "config_gki: official GKI hardening CONFIG_$h is off"; exit 1; }
+	done
+fi
 if [ "$PERF" = 1 ]; then
 	# every switch that did not take, then stop
 	bad=$(grep -vE '^[[:space:]]*(#|$)' "$PCONF" | while read -r op name val; do

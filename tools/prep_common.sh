@@ -13,11 +13,11 @@ REF=$ROOT/ref_8550/kernel-6.18
 # restarts and panics restart the phone as on the stock kernel (scripts/build_bootimg.sh).
 LOGGER=${OP13_LOGGER:-0}
 echo "logger: $([ "$LOGGER" = 1 ] && echo "built in (OP13_LOGGER=1)" || echo "off")"
-# The performance tuning (tools/perf_tune.py, perf/; from walunt236/op13_kernel_6.18): ADIOS, BBRv3,
-# the Oryon code generation, -O3 on the hot paths, AutoFDO, LZ4 with NEON, f2fs and
-# scheduler tunables -- with OP13_PERF=1, the default (the workflow's "perf" input)
-PERF=${OP13_PERF:-1}
-echo "performance tuning: $([ "$PERF" = 1 ] && echo "on (OP13_PERF=1)" || echo "off")"
+# The performance tuning (tools/perf_tune.py, perf/; from walunt236/op13_kernel_6.18):
+# off by default in this local build (OP13_PERF=0) to preserve official GKI hardening;
+# ACK security patches and BBRv3 are applied independently below.
+PERF=${OP13_PERF:-0}
+echo "performance tuning: $([ "$PERF" = 1 ] && echo "on (OP13_PERF=1)" || echo "off (OP13_PERF=0, official GKI hardening)")"
 
 # display driver needs the DP/HDCP/HDMI helpers and the bridge connector built in
 KG=$C/init/Kconfig.gki
@@ -1145,7 +1145,28 @@ for p in "$ROOT"/src/hmbird/patches/hmbird-ii/*.patch; do
 	echo "HMBird: $(basename "$p")"
 done
 
-# the performance tuning (above)
+# ACK security & stability patches synced from android17-6.18 (post-6.18.68 LTS cutoff), applied idempotently
+if [ -d "$ROOT/patches/security" ]; then
+	for p in "$ROOT"/patches/security/*.patch; do
+		[ -f "$p" ] || continue
+		git -C "$C" apply --reverse --check "$p" 2> /dev/null && continue
+		git -C "$C" apply --check "$p" || { echo "ACK security patch: $(basename "$p") does not apply"; exit 1; }
+		git -C "$C" apply "$p"
+		echo "ACK security: $(basename "$p")"
+	done
+fi
+
+# Standalone BBRv3 (google/bbr rebased onto ACK 6.18.68), applied regardless of OP13_PERF
+BBR3_PATCH="$ROOT/patches/0002-bbr3.patch"
+if [ -f "$BBR3_PATCH" ]; then
+	if ! git -C "$C" apply --reverse --check "$BBR3_PATCH" 2> /dev/null; then
+		git -C "$C" apply --check "$BBR3_PATCH" || { echo "BBRv3: $(basename "$BBR3_PATCH") does not apply"; exit 1; }
+		git -C "$C" apply "$BBR3_PATCH"
+		echo "BBRv3: applied $(basename "$BBR3_PATCH")"
+	fi
+fi
+
+# the performance tuning (above, optional; OP13_PERF=0 by default)
 [ "$PERF" = 1 ] && python3 -I "$ROOT/tools/perf_tune.py" "$C" "$ROOT/perf"
 
 # built-in initramfs (our module layer) unpacked after the bootloader's ramdisks, so it wins

@@ -5,6 +5,8 @@
 /out/
 /toolchain/
 /dist/
+/.ccache/
 *.img
+*.ko
 __pycache__/
 /vendor/

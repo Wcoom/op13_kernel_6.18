@@ -42,8 +42,8 @@ RAMOOPS="$RAMOOPS ramoops.console_pin=98304"
 # the console level to 1 and left only KERN_EMERG -- k618_load and oopses -- in the pstore log from
 # then on (test-15 to test-31: every driver and init message after 0.74 s was missing)
 BASE="printk.devkmsg=on log_buf_len=16M sysctl.kernel.panic_on_oops=0 panic=5 initcall_blacklist=qcom_geni_serial_init android_arch_task_struct_size=1024 sched_proxy_exec=0 erofs.reserved_pages=64 restrict_cma_redirect=false sysctl.kernel.sched_util_clamp_min_rt_default=0"
-# the performance tuning (OP13_PERF=1): hardware-tag KASAN and the usercopy checks off at boot
-if [ "${OP13_PERF:-1}" = 1 ]; then BASE="$BASE kasan=off hardened_usercopy=off"; fi
+# the performance tuning (OP13_PERF=1; default 0 here to preserve official GKI hardening): hardware-tag KASAN and the usercopy checks off at boot
+if [ "${OP13_PERF:-0}" = 1 ]; then BASE="$BASE kasan=off hardened_usercopy=off"; fi
 [ "$LOGGER" = 1 ] && BASE="$BASE $RAMOOPS"
 # With the logger (FULL, below): op13_deadline=60 -- no zygote after 60 s logs the boot's blocked
 # tasks (tools/prep_common.sh). panic=0 (after BASE's

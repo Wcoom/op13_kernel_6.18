@@ -1,0 +1,18 @@
+From ce0dfd59c378a2361daa1ebd42fa1aa58a3bd1b7 Mon Sep 17 00:00:00 2001
+Subject: FROMGIT: rust_binder: return ENOMEM on shrinker allocation failure
+Source: https://android.googlesource.com/kernel/common/+/ce0dfd59c378a2361daa1ebd42fa1aa58a3bd1b7
+
+---
+diff --git a/drivers/android/binder/page_range.rs b/drivers/android/binder/page_range.rs
+index b3bc0d6..be742c50 100644
+--- a/drivers/android/binder/page_range.rs
++++ b/drivers/android/binder/page_range.rs
+@@ -84,7 +84,7 @@ pub(crate) fn register(&'static self, name: &CStr) -> Result<()> {
+         if shrinker.is_null() {
+             // SAFETY: We initialized it, so its okay to destroy it.
+             unsafe { bindings::list_lru_destroy(self.list_lru.get()) };
+-            return Err(Error::from_errno(ret));
++            return Err(ENOMEM);
+         }
+ 
+         // SAFETY: We're about to register the shrinker, and these are the fields we need to
