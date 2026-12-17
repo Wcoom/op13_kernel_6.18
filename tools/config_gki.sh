@@ -64,22 +64,37 @@ $C/scripts/config --file "$O/.config" $args -d STATIC_USERMODEHELPER \
 # The performance tuning's configuration (perf/gki.conf, OP13_PERF=0 by default to preserve official GKI hardening)
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PERF=${OP13_PERF:-0}
-# memcomp (OP13_MEMCOMP=1, perf/memcomp): no zram, so perf/gki.conf's zram switches cannot take: set
-# and checked without them, and perf/memcomp/gki.conf after it
+MEMCOMP=${OP13_MEMCOMP:-1}
+# memcomp (OP13_MEMCOMP=1 by default, independent of OP13_PERF): replaces zram/zswap with in-memory
+# compressed reclaim (nakixii/linux 0001-0014, default lz4). When OP13_PERF=1 too, strip perf/gki.conf's
+# ZRAM_* switches so they don't collide with ZRAM=n.
 PCONF=$ROOT/perf/gki.conf
-if [ "${OP13_MEMCOMP:-0}" = 1 ]; then
-	[ "$PERF" = 1 ] || { echo "config_gki: memcomp comes with the performance tuning (OP13_PERF=1)"; exit 1; }
+if [ "$MEMCOMP" = 1 ] && [ "$PERF" = 1 ]; then
 	PCONF=$O/../perf-gki.memcomp.conf
-	{ grep -vE '^[[:space:]]*-[-a-z]+[[:space:]]+ZRAM_' "$ROOT/perf/gki.conf"; cat "$ROOT/perf/memcomp/gki.conf"; } > "$PCONF"
+	grep -vE '^[[:space:]]*-[-a-z]+[[:space:]]+ZRAM_' "$ROOT/perf/gki.conf" > "$PCONF"
 fi
 PERF_SW=
 [ "$PERF" = 1 ] && PERF_SW=$(grep -vE '^[[:space:]]*(#|$)' "$PCONF" | tr '\n' ' ')
 [ -n "$PERF_SW" ] && $C/scripts/config --file "$O/.config" $PERF_SW
+if [ "$MEMCOMP" = 1 ]; then
+	MC_SW=$(grep -vE '^[[:space:]]*(#|$)' "$ROOT/perf/memcomp/gki.conf" | tr '\n' ' ')
+	$C/scripts/config --file "$O/.config" $MC_SW
+fi
 $M olddefconfig >> "$O/../gki-config.log" 2>&1
 CHECK="MEMCG_V1 RUST ASHMEM GENDWARFKSYMS DEBUG_INFO_DWARF5 DEBUG_INFO_BTF MODULE_ALLOW_BTF_MISMATCH MODULE_SIG_SHA256 CMDLINE_EXTEND KSU NOMOUNT FGETPRIORITY TMPFS_XATTR TMPFS_POSIX_ACL TCP_CONG_ADVANCED TCP_CONG_BBR DEFAULT_BBR NET_SCH_DEFAULT NET_SCH_FQ DEFAULT_FQ INET_DIAG INET_TCP_DIAG $NF_SW"
 for c in $CHECK; do
 	grep -q "^CONFIG_$c=y" "$O/.config" || { echo "config_gki: CONFIG_$c did not take"; exit 1; }
 done
+if [ "$MEMCOMP" = 1 ]; then
+	for mc in MEMCOMP ZSMALLOC CRYPTO_LZ4; do
+		grep -q "^CONFIG_$mc=y" "$O/.config" || { echo "config_gki: memcomp CONFIG_$mc did not take"; exit 1; }
+	done
+	grep -qx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="lz4"' "$O/.config" \
+		|| { echo "config_gki: MEMCOMP_DEFAULT_COMPRESSOR is not lz4"; exit 1; }
+	for z in ZRAM ZSWAP; do
+		! grep -qE "^CONFIG_$z=[ym]" "$O/.config" || { echo "config_gki: CONFIG_$z must be off with memcomp"; exit 1; }
+	done
+fi
 grep -qx "CONFIG_LOCALVERSION=\"$KNAME\"" "$O/.config" || { echo "config_gki: LOCALVERSION mismatch"; exit 1; }
 grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' "$O/.config" || { echo "config_gki: DEFAULT_TCP_CONG is not bbr"; exit 1; }
 grep -qx 'CONFIG_DEFAULT_NET_SCH="fq"' "$O/.config" || { echo "config_gki: DEFAULT_NET_SCH is not fq"; exit 1; }
@@ -116,4 +131,4 @@ for c in HWMON CORESIGHT; do
 	grep -q "^# CONFIG_$c is not set" "$O/.config" || { echo "config_gki: CONFIG_$c still on"; exit 1; }
 done
 grep -q '^CONFIG_PID_IN_CONTEXTIDR=y' "$O/.config" || { echo "config_gki: CONFIG_PID_IN_CONTEXTIDR did not take"; exit 1; }
-echo "config_gki: ok ($(grep '^CONFIG_MODULE_SIG_HASH' "$O/.config")$([ "$PERF" = 1 ] && echo ", perf/gki.conf: $(grep -cvE '^[[:space:]]*(#|$)' "$ROOT/perf/gki.conf") switches")$([ "${OP13_MEMCOMP:-0}" = 1 ] && echo ", memcomp"))"
+echo "config_gki: ok ($(grep '^CONFIG_MODULE_SIG_HASH' "$O/.config")$([ "$PERF" = 1 ] && echo ", perf/gki.conf: $(grep -cvE '^[[:space:]]*(#|$)' "$ROOT/perf/gki.conf") switches")$([ "$MEMCOMP" = 1 ] && echo ", memcomp=lz4"))"

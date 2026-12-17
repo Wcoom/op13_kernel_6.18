@@ -572,7 +572,8 @@ def bbml2():
 def memcomp():
     if os.environ.get("OP13_MEMCOMP", "0") != "1":
         return
-    patches("memcomp")
+    if not os.path.exists(os.path.join(C, "mm/memcomp.c")):
+        patches("memcomp")
     if "\nconfig MEMCOMP\n" not in read("mm/Kconfig"):
         sys.exit("perf_tune: memcomp: mm/Kconfig has no MEMCOMP")
     path("mm/memcomp.c")

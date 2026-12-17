@@ -13,9 +13,12 @@ REF=$ROOT/ref_8550/kernel-6.18
 # restarts and panics restart the phone as on the stock kernel (scripts/build_bootimg.sh).
 LOGGER=${OP13_LOGGER:-0}
 echo "logger: $([ "$LOGGER" = 1 ] && echo "built in (OP13_LOGGER=1)" || echo "off")"
+# Standalone nakixii/linux memcomp (0001-0014, ported to ACK 6.18.68 + ColorOS), on by default
+MEMCOMP=${OP13_MEMCOMP:-1}
+echo "memcomp: $([ "$MEMCOMP" = 1 ] && echo "on (OP13_MEMCOMP=1, nakixii 0001-0014)" || echo "off")"
 # The performance tuning (tools/perf_tune.py, perf/; from walunt236/op13_kernel_6.18):
 # off by default in this local build (OP13_PERF=0) to preserve official GKI hardening;
-# ACK security patches and BBRv3 are applied independently below.
+# ACK security patches, BBRv3 and memcomp are applied independently below.
 PERF=${OP13_PERF:-0}
 echo "performance tuning: $([ "$PERF" = 1 ] && echo "on (OP13_PERF=1)" || echo "off (OP13_PERF=0, official GKI hardening)")"
 
@@ -1164,6 +1167,26 @@ if [ -f "$BBR3_PATCH" ]; then
 		git -C "$C" apply "$BBR3_PATCH"
 		echo "BBRv3: applied $(basename "$BBR3_PATCH")"
 	fi
+fi
+
+# Standalone nakixii/linux memcomp (patches/memcomp/0001..0014), applied regardless of OP13_PERF.
+# Check the final patch of the series + mm/memcomp.c so repeated runs are idempotent even when
+# later patches in 0001..0014 edit lines introduced by earlier ones.
+if [ "$MEMCOMP" = 1 ] && [ -d "$ROOT/patches/memcomp" ]; then
+	MC_LAST=$(ls "$ROOT"/patches/memcomp/*.patch | sort | tail -1)
+	if [ -f "$C/mm/memcomp.c" ] && git -C "$C" apply --reverse --check "$MC_LAST" 2> /dev/null; then
+		echo "memcomp: already applied (0001-0014)"
+	else
+		for p in "$ROOT"/patches/memcomp/*.patch; do
+			[ -f "$p" ] || continue
+			git -C "$C" apply --reverse --check "$p" 2> /dev/null && continue
+			git -C "$C" apply --check "$p" || { echo "memcomp: $(basename "$p") does not apply"; exit 1; }
+			git -C "$C" apply "$p"
+			echo "memcomp: $(basename "$p")"
+		done
+	fi
+	[ -f "$C/mm/memcomp.c" ] && grep -q '^config MEMCOMP$' "$C/mm/Kconfig" \
+		|| { echo "memcomp: mm/memcomp.c or config MEMCOMP missing"; exit 1; }
 fi
 
 # the performance tuning (above, optional; OP13_PERF=0 by default)

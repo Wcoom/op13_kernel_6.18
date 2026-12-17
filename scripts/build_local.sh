@@ -4,6 +4,7 @@
 # - OP13_PERF=0 (official GKI hardening preserved: CFI, FORTIFY_SOURCE, STACKPROTECTOR_STRONG, UBSAN)
 # - Official GKI name: 6.18.68-android17-6-4k
 # - Built-in KernelSU (CONFIG_KSU=y), NoMount, fgetpriority, HMBird II, mm_osvelte fix
+# - Standalone nakixii/linux memcomp (0001-0014, default lz4, ZRAM=n/ZSWAP=n, drops OnePlus zram modules)
 # - Standalone BBRv3 + fq defaults, all block I/O schedulers disabled (default: none)
 # - ACK security patches (patches/security/)
 # - AVB boot security patch 2026-12-01 (with scripts/stock_boot.sh available for older ROM rollback)
@@ -12,6 +13,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 export OP13_PERF=${OP13_PERF:-0}
+export OP13_MEMCOMP=${OP13_MEMCOMP:-1}
 export OP13_LOGGER=${OP13_LOGGER:-0}
 
 echo "=== [1/9] Sources & Toolchain ==="
