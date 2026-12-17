@@ -34,7 +34,7 @@ Everything below works on test-88.
 
 ## Known issues
 
-None known on test-92.
+- **Going back to stock `boot` on a ROM older than ColorOS 17.0.2.300 boot-loops into recovery** (test-92 on). test-92's image carries the patch level 2026-12-01; once it has booted, the keystore is at that level, and the ROM's own `boot` is a downgrade. Don't wipe `/data`: make your stock `boot.img` carry the same level with [`scripts/stock_boot.sh`](scripts/stock_boot.sh) (`bash scripts/stock_boot.sh boot.img`, needs python3, curl and openssl) and flash the `boot-spl2026-12-01.img` it writes. It's still the stock kernel, and no ROM update is needed.
 
 Each release's notes list what changed and anything known to be broken in that build.
 
@@ -56,7 +56,7 @@ fastboot flash boot boot-full-testNN.img
 fastboot reboot
 ```
 
-To go back, flash your stock `boot`. The image carries the AVB footer the bootloader checks on the `boot` partition (signed with AOSP's test key, fine on an unlocked bootloader), with the stock `boot`'s OS version and security patch level (15 and 2026-12-01, ColorOS 17.0.2.300's, from test-92 on; 2026-11-01 before): the bootloader reports these to the phone's keystore, and without them a flashed kernel stopped at the logo and restarted into recovery (test-83 to test-85). A ROM whose `boot` has an older patch level takes the newer one as an upgrade. **On a ROM older than 17.0.2.300**, the keystore moves to 2026-12-01 once test-92 or later is flashed: going back to that ROM's own stock `boot` (an older patch level) is then a downgrade, so update the ROM to 17.0.2.300 or later before going back to stock. Images before test-83 have no footer: flashed, they stop in fastboot.
+To go back, flash your stock `boot`. The image carries the AVB footer the bootloader checks on the `boot` partition (signed with AOSP's test key, fine on an unlocked bootloader), with the stock `boot`'s OS version and security patch level (15 and 2026-12-01, ColorOS 17.0.2.300's, from test-92 on; 2026-11-01 before): the bootloader reports these to the phone's keystore, and without them a flashed kernel stopped at the logo and restarted into recovery (test-83 to test-85). A ROM whose `boot` has an older patch level takes the newer one as an upgrade. **On a ROM older than 17.0.2.300**, the keystore moves to 2026-12-01 once test-92 or later is flashed: going back to that ROM's own stock `boot` (an older patch level) is then a downgrade, so go back with your stock `boot` passed through [`scripts/stock_boot.sh`](scripts/stock_boot.sh) (the stock kernel with the same patch level), or update the ROM to 17.0.2.300 first. Images before test-83 have no footer: flashed, they stop in fastboot.
 
 ### Root (KernelSU)
 
