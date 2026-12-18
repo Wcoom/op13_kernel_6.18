@@ -39,7 +39,8 @@ if [ "${USE_CCACHE:-1}" = 1 ] && command -v ccache > /dev/null; then
 fi
 export PATH
 export KBUILD_BUILD_HOST=build-host KBUILD_BUILD_USER=build-user KBUILD_BUILD_VERSION=1
-export KBUILD_BUILD_TIMESTAMP="Sat Nov 21 00:00:00 UTC 2026"
+# Real English UTC build timestamp so Android Settings parses /proc/version (JlANBA af29b03 / 0812bea)
+export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-$(LC_ALL=C date -u)}"
 # local host sysroot (e.g. libdw-dev headers/libs for gendwarfksyms without requiring host sudo apt)
 HOST_MAKE_EXTRA=()
 if [ -f "$ROOT/toolchain/host-sysroot/usr/include/elfutils/libdw.h" ]; then
@@ -54,9 +55,9 @@ fi
 # paths by it -- qcacld's IOMMU setup, cnss, ... (KCPPFLAGS, not KCFLAGS: scripts set KCFLAGS)
 KMAKE=(make -C "$C" O="$O" ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION= KCPPFLAGS=-D__ANDROID_COMMON_KERNEL__ "${HOST_MAKE_EXTRA[@]}")
 # the performance tuning's AutoFDO profile (perf/kernel.afdo, OP13_PERF=1; tools/perf_tune.py):
-# off by default in this local build (OP13_PERF=0) to preserve official GKI hardening.
+# enabled by default alongside full official GKI hardening (OP13_HARDENED=1).
 AFDO=()
-if [ "${OP13_PERF:-0}" = 1 ]; then AFDO=(CLANG_AUTOFDO_PROFILE="$ROOT/perf/kernel.afdo"); fi
+if [ "${OP13_PERF:-1}" = 1 ]; then AFDO=(CLANG_AUTOFDO_PROFILE="$ROOT/perf/kernel.afdo"); fi
 
 # soc_autoconf OUT: the vendor configuration as code built outside the SoC tree must see it -- the SoC
 # build's evaluated options (src/soc/gen/autoconf_vendor.h; the kernel's own autoconf.h has none of

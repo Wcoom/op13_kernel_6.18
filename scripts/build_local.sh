@@ -1,18 +1,24 @@
 #!/bin/bash
 # build_local.sh: One-command local build pipeline for OnePlus 13 (SM8750) ACK 6.18 LTS kernel.
-# Based on palazik/op13_kernel_6.18 test-92 + stock_boot.sh (092720a) with local customizations:
-# - OP13_PERF=0 (official GKI hardening preserved: CFI, FORTIFY_SOURCE, STACKPROTECTOR_STRONG, UBSAN)
-# - Official GKI name: 6.18.68-android17-6-4k
-# - Built-in KernelSU (CONFIG_KSU=y), NoMount, fgetpriority, HMBird II, mm_osvelte fix
-# - Standalone nakixii/linux memcomp (0001-0014, default lz4, ZRAM=n/ZSWAP=n, drops OnePlus zram modules)
-# - Standalone BBRv3 + fq defaults, all block I/O schedulers disabled (default: none)
+# Based on palazik/op13_kernel_6.18 test-92 + stock_boot.sh + JlANBA/op13_kernel_6.18 fixes/optimizations:
+# - OP13_PERF=1 + OP13_HARDENED=1 (full official GKI hardening preserved: CFI, FORTIFY_SOURCE,
+#   STACKPROTECTOR_STRONG, UBSAN, KFENCE+DEFERRABLE, KASAN_HW_TAGS, HARDENED_USERCOPY, Rust Binder)
+# - Official GKI name: 6.18.68-android17-6-4k + real English UTC build timestamp
+# - Built-in KernelSU (CONFIG_KSU=y), NoMount, fgetpriority, HMBird II, mm_osvelte fix,
+#   rmnet_ipa 32 mux channels, gamepad force-feedback, CoreSight & log-flood fixes
+# - nakixii/linux memcomp (0001-0015 incl. direct LZ4 fast path, ZRAM=n/ZSWAP=n, no cold LZ4HC/dedup)
+#   + local swappiness=0/mincore fix
+# - 19 Linux 6.19-7.4 hot-path backports, SLUB sheaves (10 hot caches), Oryon BBML2, per-VMA lock
+#   page-fault retry, NEON LZ4, Oryon -mcpu=oryon-1 / -O3 / AutoFDO / 64KB hot text
+# - BBRv3 + fq + CAKE/ETS, strictly NO block I/O schedulers (pure none)
 # - ACK security patches (patches/security/)
 # - AVB boot security patch 2026-12-01 (with scripts/stock_boot.sh available for older ROM rollback)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-export OP13_PERF=${OP13_PERF:-0}
+export OP13_PERF=${OP13_PERF:-1}
+export OP13_HARDENED=${OP13_HARDENED:-1}
 export OP13_MEMCOMP=${OP13_MEMCOMP:-1}
 export OP13_LOGGER=${OP13_LOGGER:-0}
 

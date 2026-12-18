@@ -13,14 +13,14 @@ REF=$ROOT/ref_8550/kernel-6.18
 # restarts and panics restart the phone as on the stock kernel (scripts/build_bootimg.sh).
 LOGGER=${OP13_LOGGER:-0}
 echo "logger: $([ "$LOGGER" = 1 ] && echo "built in (OP13_LOGGER=1)" || echo "off")"
-# Standalone nakixii/linux memcomp (0001-0014, ported to ACK 6.18.68 + ColorOS), on by default
+# nakixii/linux memcomp (0001-0015 incl. direct LZ4 fast path, ported to ACK 6.18.68 + ColorOS), on by default
 MEMCOMP=${OP13_MEMCOMP:-1}
-echo "memcomp: $([ "$MEMCOMP" = 1 ] && echo "on (OP13_MEMCOMP=1, nakixii 0001-0014)" || echo "off")"
-# The performance tuning (tools/perf_tune.py, perf/; from walunt236/op13_kernel_6.18):
-# off by default in this local build (OP13_PERF=0) to preserve official GKI hardening;
-# ACK security patches, BBRv3 and memcomp are applied independently below.
-PERF=${OP13_PERF:-0}
-echo "performance tuning: $([ "$PERF" = 1 ] && echo "on (OP13_PERF=1)" || echo "off (OP13_PERF=0, official GKI hardening)")"
+export OP13_MEMCOMP=$MEMCOMP
+echo "memcomp: $([ "$MEMCOMP" = 1 ] && echo "on (OP13_MEMCOMP=1, nakixii 0001-0015 direct lz4)" || echo "off")"
+# Zero-hardening-loss performance tuning (tools/perf_tune.py, perf/; from walunt236 & JlANBA):
+# on by default (OP13_PERF=1, OP13_HARDENED=1), keeping official GKI hardening and pure none I/O.
+PERF=${OP13_PERF:-1}
+echo "performance tuning: $([ "$PERF" = 1 ] && echo "on (OP13_PERF=1, zero-hardening-loss + pure none I/O)" || echo "off (OP13_PERF=0, official GKI hardening)")"
 
 # display driver needs the DP/HDCP/HDMI helpers and the bridge connector built in
 KG=$C/init/Kconfig.gki
@@ -1159,54 +1159,51 @@ if [ -d "$ROOT/patches/security" ]; then
 	done
 fi
 
-# Standalone BBRv3 (google/bbr rebased onto ACK 6.18.68), applied regardless of OP13_PERF
-BBR3_PATCH="$ROOT/patches/0002-bbr3.patch"
-if [ -f "$BBR3_PATCH" ]; then
-	if ! git -C "$C" apply --reverse --check "$BBR3_PATCH" 2> /dev/null; then
-		git -C "$C" apply --check "$BBR3_PATCH" || { echo "BBRv3: $(basename "$BBR3_PATCH") does not apply"; exit 1; }
-		git -C "$C" apply "$BBR3_PATCH"
-		echo "BBRv3: applied $(basename "$BBR3_PATCH")"
+if [ "$PERF" = 1 ]; then
+	# Full zero-hardening-loss performance tuning (in walunt236/JlANBA verified order):
+	# BBRv3 -> Oryon codegen/-O3 -> AutoFDO -> NEON LZ4 -> tunables -> fault_retry ->
+	# memcomp (0001-0015 incl. direct LZ4 + -O3) -> 19 Linux 6.19-7.4 backports ->
+	# SLUB sheaves (10 hot caches) -> Oryon BBML2 -> bootloader_args -> 64KB hot_text.
+	# Strictly NO block I/O schedulers (ADIOS removed).
+	python3 -I "$ROOT/tools/perf_tune.py" "$C" "$ROOT/perf"
+else
+	# Standalone BBRv3 (google/bbr rebased onto ACK 6.18.68) when OP13_PERF=0
+	BBR3_PATCH="$ROOT/patches/0002-bbr3.patch"
+	if [ -f "$BBR3_PATCH" ] && ! grep -q '#define BBR_VERSION[[:space:]]*3' "$C/net/ipv4/tcp_bbr.c"; then
+		if ! git -C "$C" apply --reverse --check "$BBR3_PATCH" 2> /dev/null; then
+			git -C "$C" apply --check "$BBR3_PATCH" || { echo "BBRv3: $(basename "$BBR3_PATCH") does not apply"; exit 1; }
+			git -C "$C" apply "$BBR3_PATCH"
+			echo "BBRv3: applied $(basename "$BBR3_PATCH")"
+		fi
 	fi
-fi
 
-# Standalone nakixii/linux memcomp (patches/memcomp/0001..0014), applied regardless of OP13_PERF.
-# Check the final patch of the series + mm/memcomp.c so repeated runs are idempotent even when
-# later patches in 0001..0014 edit lines introduced by earlier ones.
-if [ "$MEMCOMP" = 1 ] && [ -d "$ROOT/patches/memcomp" ]; then
-	MC_LAST=$(ls "$ROOT"/patches/memcomp/*.patch | sort | tail -1)
-	if [ -f "$C/mm/memcomp.c" ] && git -C "$C" apply --reverse --check "$MC_LAST" 2> /dev/null; then
-		echo "memcomp: already applied (0001-0014)"
-	else
-		for p in "$ROOT"/patches/memcomp/*.patch; do
-			[ -f "$p" ] || continue
-			git -C "$C" apply --reverse --check "$p" 2> /dev/null && continue
-			git -C "$C" apply --check "$p" || { echo "memcomp: $(basename "$p") does not apply"; exit 1; }
-			git -C "$C" apply "$p"
-			echo "memcomp: $(basename "$p")"
-		done
+	# Standalone nakixii/linux memcomp (patches/memcomp/0001..0015) when OP13_PERF=0
+	if [ "$MEMCOMP" = 1 ] && [ -d "$ROOT/patches/memcomp" ]; then
+		MC_LAST=$(ls "$ROOT"/patches/memcomp/*.patch | sort | tail -1)
+		if [ -f "$C/mm/memcomp.c" ] && git -C "$C" apply --reverse --check "$MC_LAST" 2> /dev/null; then
+			echo "memcomp: already applied (0001-0015)"
+		elif [ -f "$C/mm/memcomp.c" ]; then
+			git -C "$C" apply --check "$MC_LAST" || { echo "memcomp: $(basename "$MC_LAST") does not apply"; exit 1; }
+			git -C "$C" apply "$MC_LAST"
+			echo "memcomp: $(basename "$MC_LAST")"
+		else
+			for p in "$ROOT"/patches/memcomp/*.patch; do
+				[ -f "$p" ] || continue
+				git -C "$C" apply --reverse --check "$p" 2> /dev/null && continue
+				git -C "$C" apply --check "$p" || { echo "memcomp: $(basename "$p") does not apply"; exit 1; }
+				git -C "$C" apply "$p"
+				echo "memcomp: $(basename "$p")"
+			done
+		fi
+		[ -f "$C/mm/memcomp.c" ] && grep -q '^config MEMCOMP$' "$C/mm/Kconfig" \
+			|| { echo "memcomp: mm/memcomp.c or config MEMCOMP missing"; exit 1; }
 	fi
-	[ -f "$C/mm/memcomp.c" ] && grep -q '^config MEMCOMP$' "$C/mm/Kconfig" \
-		|| { echo "memcomp: mm/memcomp.c or config MEMCOMP missing"; exit 1; }
-fi
 
-# Local stability & memcomp fixes (patches/local/*.patch), applied idempotently regardless of OP13_PERF
-if [ -d "$ROOT/patches/local" ]; then
-	for p in "$ROOT"/patches/local/*.patch; do
-		[ -f "$p" ] || continue
-		git -C "$C" apply --reverse --check "$p" 2> /dev/null && continue
-		git -C "$C" apply --check "$p" || { echo "local patch: $(basename "$p") does not apply"; exit 1; }
-		git -C "$C" apply "$p"
-		echo "local patch: $(basename "$p")"
-	done
-fi
-
-# Ignore OnePlus bootloader overrides that undo GKI defaults (nohugevmalloc -> 805 MB vmalloc back
-# on 4 KB pages; stack_depot_disable=off -> 16 MB contiguous order-12 table wasted at boot).
-# Zero impact on official GKI hardening (CFI, FORTIFY, STACKPROTECTOR_STRONG, UBSAN, KFENCE, KASAN_HW_TAGS).
-VM=$C/mm/vmalloc.c
-SD_DEPOT=$C/lib/stackdepot.c
-if ! grep -q 'ignoring nohugevmalloc' "$VM"; then
-	python3 -I - "$VM" "$SD_DEPOT" <<'PY2'
+	# Ignore OnePlus bootloader overrides that undo GKI defaults (nohugevmalloc & stack_depot_disable=off)
+	VM=$C/mm/vmalloc.c
+	SD_DEPOT=$C/lib/stackdepot.c
+	if ! grep -q 'ignoring nohugevmalloc' "$VM"; then
+		python3 -I - "$VM" "$SD_DEPOT" <<'PY2'
 import sys
 vm, sd = sys.argv[1], sys.argv[2]
 def edit(path, old, new):
@@ -1226,11 +1223,20 @@ edit(sd,
      "\tbool val;\n\tint ret = kstrtobool(str, &val);\n\n"
      "\tif (!ret && val)\n\t\tstack_depot_disabled = true;\n\treturn ret;\n}\n")
 PY2
-	echo "bootloader_args: nohugevmalloc & stack_depot_disable=off ignored"
+		echo "bootloader_args: nohugevmalloc & stack_depot_disable=off ignored"
+	fi
 fi
 
-# the performance tuning (above, optional; OP13_PERF=0 by default)
-[ "$PERF" = 1 ] && python3 -I "$ROOT/tools/perf_tune.py" "$C" "$ROOT/perf"
+# Local stability & memcomp fixes (patches/local/*.patch), applied after memcomp regardless of OP13_PERF
+if [ -d "$ROOT/patches/local" ]; then
+	for p in "$ROOT"/patches/local/*.patch; do
+		[ -f "$p" ] || continue
+		git -C "$C" apply --reverse --check "$p" 2> /dev/null && continue
+		git -C "$C" apply --check "$p" || { echo "local patch: $(basename "$p") does not apply"; exit 1; }
+		git -C "$C" apply "$p"
+		echo "local patch: $(basename "$p")"
+	done
+fi
 
 # built-in initramfs (our module layer) unpacked after the bootloader's ramdisks, so it wins
 python3 -I - "$REF" "$C" <<'PY'

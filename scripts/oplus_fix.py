@@ -920,6 +920,13 @@ EDITS = [
      "\t\tif (ev->props.err_cb)\t/* op13: none on a ring not allocated (scripts/oplus_fix.py) */\n"
      "\t\t\tev->props.err_cb(&evt_notify);\n"
      "\t\telse\n\t\t\tGSIERR(\"ev %u not allocated: error 0x%x ignored\\n\", log->virt_idx, err);\n"),
+    # IPA WAN mux_channel table: ColorOS 17 creates rmnet_data0..16 + r_rmnet_data0..3 (21 ifaces),
+    # and rmnet_index++ never recycles slots until SSR/reboot. With the default limit of 15,
+    # exiting long airplane mode hits "Exceed mux_channel limit(15)" -> -EFAULT -> SETUP_DATA_CALL 0xffff
+    # (Shaosu, JlANBA/op13_kernel_6.18 24db634)
+    ("ipa_v3/rmnet_ipa.c",
+     "#define MAX_NUM_OF_MUX_CHANNEL  15 /* max mux channels */\n",
+     "#define MAX_NUM_OF_MUX_CHANNEL  32 /* op13: ColorOS 17 uses rmnet_data0..16 + r_rmnet_data0..3 (scripts/oplus_fix.py) */\n"),
     # datarmnet-ext, the OnePlus 13's own copy (obfuscated; the reference's rules in k618_tp_fix.py
     # only match the OnePlus 15's plain source): rmnet_shs and rmnet_perf failed to build and the
     # OnePlus 15's were shipped instead (every build up to test-78) -- an rmnet_shs whose /proc/shs has

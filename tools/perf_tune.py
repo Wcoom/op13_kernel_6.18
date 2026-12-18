@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""perf_tune.py <kernel src> <perf dir>: the performance tuning's source changes to ACK 6.18, run by
-tools/prep_common.sh with OP13_PERF=1 (its configuration: perf/gki.conf, tools/config_gki.sh).
-From walunt236/op13_kernel_6.18 (opt/apply_inject.py), on 6.18.67:
+"""perf_tune.py <kernel src> <perf dir>: zero-hardening-loss performance tuning source changes to ACK 6.18,
+run by tools/prep_common.sh with OP13_PERF=1 (its configuration: perf/gki.conf, tools/config_gki.sh).
+From walunt236/op13_kernel_6.18 & JlANBA/op13_kernel_6.18 (strictly NO block I/O schedulers):
 
-- ADIOS (I/O scheduler) and BBRv3 (TCP congestion control), and later kernels' fast paths backported
-  to 6.18.67 (folio_zero_user, CONT_PTE vmap, MGLRU, page freeing, pipe, poll, pid, namei, file locks,
-  bio cache, zs_free, AccECN), perf/patches and perf/backports
-- memcomp in place of zram (OP13_MEMCOMP=1; experimental), perf/memcomp
-- SLUB per-CPU sheaves for the hot caches, and Oryon as BBML2 without TLB conflict aborts
+- BBRv3 (TCP congestion control, perf/patches) and 19 Linux 6.19-7.4 fast paths backported to 6.18.68
+  (folio_zero_user, CONT_PTE vmap, asm clear_pages, MGLRU batched young PTE, page freeing, pipe, poll,
+  pid, namei, file locks, per-CPU bio cache, zs_free, AccECN), perf/backports
+- memcomp in place of zram (OP13_MEMCOMP=1 by default, 0001-0015 incl. direct LZ4 fast path, no cold
+  LZ4HC/dict/dedup), perf/memcomp
+- SLUB per-CPU sheaves for 10 hot caches, and Oryon as BBML2 without TLB conflict aborts
 - code generation for the OnePlus 13's Oryon cores (-mcpu=oryon-1), -O3 on the hot
   paths of the kernel and of 17 vendor modules, 16-byte function alignment, AutoFDO without
-  machine-function splitting (not the fork's ThinLTO: GitHub's runner ran out of memory linking it)
-- LZ4 decompression with NEON (EROFS, zram), perf/lz4armv8.S
+  machine-function splitting (not the fork's ThinLTO: MODVERSIONS and GENDWARFKSYMS stay on)
+- LZ4 decompression with NEON (EROFS, memcomp direct LZ4), perf/lz4armv8.S
 - f2fs (background GC merged, ATGC, urgent GC every 50 ms, fsync threshold), dentry cache pressure,
-  NEXT_BUDDY/LB_MIN, a larger SELinux AVC cache
+  NEXT_BUDDY/LB_MIN, a larger SELinux AVC cache, per-VMA lock page fault retry
 
 Each change is checked against its anchor (exactly one hit) and skipped once made. Idempotent."""
 
@@ -61,10 +62,13 @@ def clang_takes(*flags):
     return r.returncode == 0
 
 
-# ---- ADIOS and BBRv3 (perf/patches); later kernels' fast paths (perf/backports); memcomp ----
+# ---- BBRv3 (perf/patches); later kernels' fast paths (perf/backports); memcomp ----
 def patches(d):
     for p in sorted(os.listdir(os.path.join(PERF, d))):
         if not p.endswith(".patch"):
+            continue
+        # BBRv3 cannot be reverse-checked once 0010-net-tcp-accecn edits tcp_input.c/tcp_output.c on top of it
+        if p == "0002-bbr3.patch" and "#define BBR_VERSION\t\t3" in read("net/ipv4/tcp_bbr.c"):
             continue
         pp = os.path.join(PERF, d, p)
         git = ["git", "-C", C, "apply"]
@@ -94,10 +98,21 @@ def codegen():
     polly = POLLY if clang_takes("-O3", *POLLY.split()) else ""
     if not polly:
         print("perf_tune: the compiler has no Polly: its loop optimisations left out")
-    # arch/arm64/Makefile: for the kernel and every module built against it
-    edit("arch/arm64/Makefile", "CC_FLAGS_NO_FPU\t:= -mgeneral-regs-only\n",
-         "CC_FLAGS_NO_FPU\t:= -mgeneral-regs-only\n# op13 perf: Oryon (tools/perf_tune.py)\n"
-         f"KBUILD_CFLAGS += {tune}\n", done="# op13 perf: Oryon")
+    # arch/arm64/Makefile: for the kernel and every module built against it (idempotent & updatable, JlANBA 9a33242)
+    rel = "arch/arm64/Makefile"
+    block = "# op13 perf: Oryon (tools/perf_tune.py)\n"
+    new = block + f"KBUILD_CFLAGS += {tune}\n"
+    t = read(rel)
+    if new not in t:
+        old = re.search(r"^# op13 perf: Oryon[^\n]*\nKBUILD_CFLAGS \+= [^\n]*\n", t, re.M)
+        base = "CC_FLAGS_NO_FPU\t:= -mgeneral-regs-only\n"
+        if old:
+            t = t[:old.start()] + new + t[old.end():]
+        elif t.count(base) == 1:
+            t = t.replace(base, base + new, 1)
+        else:
+            sys.exit(f"perf_tune: {rel}: anchor found {t.count(base)} times: {base!r}")
+        write(rel, t)
 
     # -O3 on the hot paths (per object, or the whole directory)
     o3 = {
@@ -562,18 +577,32 @@ def bbml2():
          "\t\t{}\n\t};\n\n\t/* Does our cpu guarantee to never raise TLB conflict aborts? */\n")
 
 
-# ---- memcomp (walunt236's opt/memcomp; OP13_MEMCOMP=1, the workflow's memcomp input) ----
+# ---- memcomp (walunt236/JlANBA memcomp 0001-0015 incl. direct LZ4; OP13_MEMCOMP=1 by default) ----
 # Reclaimed anonymous and shmem pages compressed into zsmalloc and mapped back through a swap entry
 # type of their own, with no block device: in place of zram (perf/memcomp/gki.conf turns zram off,
 # env.sh's mods_drop leaves out OnePlus' zram modules). nakixii's series ported to 6.18 with Android's
-# vendor hooks, a reclaim policy in place of OnePlus' zram_opt, a direct LZ4 path and cold-page LZ4HC
-# recompression. Experimental: off unless asked for. In walunt236's order: after the fault retry,
-# before the backports
+# vendor hooks, a reclaim policy in place of OnePlus' zram_opt, and direct LZ4 fast path (0015);
+# CPU-heavy cold LZ4HC/dict/dedup (0016-0018) are dropped (matching JlANBA 1e72ba2).
+# In walunt236's order: after the fault retry, before the backports.
 def memcomp():
-    if os.environ.get("OP13_MEMCOMP", "0") != "1":
+    if os.environ.get("OP13_MEMCOMP", "1") != "1":
         return
+    mc_dir = os.path.join(PERF, "memcomp")
+    mc_patches = sorted(p for p in os.listdir(mc_dir) if p.endswith(".patch"))
+    if not mc_patches:
+        sys.exit("perf_tune: memcomp: no patches in perf/memcomp")
+    git = ["git", "-C", C, "apply"]
     if not os.path.exists(os.path.join(C, "mm/memcomp.c")):
         patches("memcomp")
+    else:
+        # Upgrade path when 0001-0014 is already applied: apply any trailing patches (e.g. 0015) not yet in tree
+        last_pp = os.path.join(mc_dir, mc_patches[-1])
+        if subprocess.run(git + ["--reverse", "--check", last_pp], capture_output=True).returncode != 0:
+            r = subprocess.run(git + ["--check", last_pp], capture_output=True, text=True)
+            if r.returncode:
+                sys.exit(f"perf_tune: {mc_patches[-1]} does not apply:\n{r.stderr[-1500:]}")
+            subprocess.run(git + [last_pp], check=True)
+            changed.append(mc_patches[-1])
     if "\nconfig MEMCOMP\n" not in read("mm/Kconfig"):
         sys.exit("perf_tune: memcomp: mm/Kconfig has no MEMCOMP")
     path("mm/memcomp.c")
@@ -623,7 +652,11 @@ def main(argv):
     tunables()
     fault_retry()
     memcomp()
-    patches("backports")
+    bp_dir = os.path.join(PERF, "backports")
+    bp_patches = sorted(p for p in os.listdir(bp_dir) if p.endswith(".patch"))
+    bp_last = os.path.join(bp_dir, bp_patches[-1]) if bp_patches else ""
+    if not (bp_last and subprocess.run(["git", "-C", C, "apply", "--reverse", "--check", bp_last], capture_output=True).returncode == 0):
+        patches("backports")
     sheaves()
     bbml2()
     bootloader_args()

@@ -49,6 +49,8 @@ for c in $GKI_MODS; do args="$args -m $c"; done
 # addrtype" (transparent proxies, firewall scripts), IPv6 NAT and MASQUERADE (IPv6 tethering and
 # forwarding; IPv4's is in GKI), ipset with "-m set" (one set instead of thousands of rules)
 NF_SW="IP_NF_TARGET_TTL IP6_NF_TARGET_HL NETFILTER_XT_MATCH_ADDRTYPE IP6_NF_NAT IP6_NF_TARGET_MASQUERADE IP_SET IP_SET_HASH_IP IP_SET_HASH_NET IP_SET_HASH_IPPORT IP_SET_HASH_NETPORT IP_SET_LIST_SET NETFILTER_XT_SET"
+# Full gamepad force-feedback / vibration support (JlANBA af29b03)
+FF_SW="JOYSTICK_XPAD_FF JOYSTICK_XPAD_LEDS HID_PID LOGITECH_FF LOGIRUMBLEPAD2_FF HID_BETOP_FF STEAM_FF HID_GOOGLE_STADIA_FF"
 # BBRv3 + fq as default TCP congestion control / qdisc, ALL block I/O schedulers disabled (default: none),
 # plus zero-hardening-loss power efficiency (KFENCE_DEFERRABLE stops 2Hz non-deferrable idle wakeups
 # while keeping 100% KFENCE protection; RCU_LAZY enabled by default; WQ_POWER_EFFICIENT_DEFAULT;
@@ -59,20 +61,21 @@ $C/scripts/config --file "$O/.config" $args -d STATIC_USERMODEHELPER \
 	-d HWMON -d CORESIGHT -e PID_IN_CONTEXTIDR -e CMDLINE_EXTEND -e KSU -e NOMOUNT -e FGETPRIORITY -e TMPFS_XATTR -e TMPFS_POSIX_ACL \
 	-e KFENCE_DEFERRABLE -e RCU_LAZY -d RCU_LAZY_DEFAULT_OFF -e RCU_NOCB_CPU_DEFAULT_ALL \
 	-e WQ_POWER_EFFICIENT_DEFAULT -d SCHED_PROXY_EXEC -d PREEMPT -e PREEMPT_LAZY \
-	$(printf -- '-e %s ' $NF_SW) \
+	$(printf -- '-e %s ' $NF_SW $FF_SW) \
 	-e TCP_CONG_ADVANCED -e TCP_CONG_BBR -d DEFAULT_CUBIC -e DEFAULT_BBR --set-str DEFAULT_TCP_CONG bbr \
 	-e NET_SCH_DEFAULT -e NET_SCH_FQ -e NET_SCH_FQ_CODEL -e DEFAULT_FQ --set-str DEFAULT_NET_SCH fq \
 	-e INET_DIAG -e INET_TCP_DIAG \
 	-d MQ_IOSCHED_DEADLINE -d MQ_IOSCHED_KYBER -d IOSCHED_BFQ -d BFQ_GROUP_IOSCHED \
 	-d MQ_IOSCHED_ADIOS -d MQ_IOSCHED_DEFAULT_ADIOS \
 	--set-str LOCALVERSION "$KNAME" -d LOCALVERSION_AUTO
-# The performance tuning's configuration (perf/gki.conf, OP13_PERF=0 by default to preserve official GKI hardening)
+# Zero-hardening-loss performance tuning configuration (perf/gki.conf, OP13_PERF=1 & OP13_HARDENED=1 by default)
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-PERF=${OP13_PERF:-0}
+PERF=${OP13_PERF:-1}
+HARDENED=${OP13_HARDENED:-1}
 MEMCOMP=${OP13_MEMCOMP:-1}
 # memcomp (OP13_MEMCOMP=1 by default, independent of OP13_PERF): replaces zram/zswap with in-memory
-# compressed reclaim (nakixii/linux 0001-0014, default lz4). When OP13_PERF=1 too, strip perf/gki.conf's
-# ZRAM_* switches so they don't collide with ZRAM=n.
+# compressed reclaim (nakixii/linux 0001-0015 incl. direct LZ4 fast path, default lz4). When OP13_PERF=1 too,
+# strip perf/gki.conf's ZRAM_* switches so they don't collide with ZRAM=n.
 PCONF=$ROOT/perf/gki.conf
 if [ "$MEMCOMP" = 1 ] && [ "$PERF" = 1 ]; then
 	PCONF=$O/../perf-gki.memcomp.conf
@@ -86,7 +89,7 @@ if [ "$MEMCOMP" = 1 ]; then
 	$C/scripts/config --file "$O/.config" $MC_SW
 fi
 $M olddefconfig >> "$O/../gki-config.log" 2>&1
-CHECK="MEMCG_V1 RUST ASHMEM GENDWARFKSYMS DEBUG_INFO_DWARF5 DEBUG_INFO_BTF MODULE_ALLOW_BTF_MISMATCH MODULE_SIG_SHA256 CMDLINE_EXTEND KSU NOMOUNT FGETPRIORITY TMPFS_XATTR TMPFS_POSIX_ACL TCP_CONG_ADVANCED TCP_CONG_BBR DEFAULT_BBR NET_SCH_DEFAULT NET_SCH_FQ DEFAULT_FQ INET_DIAG INET_TCP_DIAG $NF_SW"
+CHECK="MEMCG_V1 RUST ASHMEM GENDWARFKSYMS DEBUG_INFO_DWARF5 DEBUG_INFO_BTF MODULE_ALLOW_BTF_MISMATCH MODULE_SIG_SHA256 CMDLINE_EXTEND KSU NOMOUNT FGETPRIORITY TMPFS_XATTR TMPFS_POSIX_ACL TCP_CONG_ADVANCED TCP_CONG_BBR DEFAULT_BBR NET_SCH_DEFAULT NET_SCH_FQ DEFAULT_FQ INET_DIAG INET_TCP_DIAG $NF_SW $FF_SW"
 for c in $CHECK; do
 	grep -q "^CONFIG_$c=y" "$O/.config" || { echo "config_gki: CONFIG_$c did not take"; exit 1; }
 done
@@ -111,13 +114,19 @@ done
 grep -qx "CONFIG_LOCALVERSION=\"$KNAME\"" "$O/.config" || { echo "config_gki: LOCALVERSION mismatch"; exit 1; }
 grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' "$O/.config" || { echo "config_gki: DEFAULT_TCP_CONG is not bbr"; exit 1; }
 grep -qx 'CONFIG_DEFAULT_NET_SCH="fq"' "$O/.config" || { echo "config_gki: DEFAULT_NET_SCH is not fq"; exit 1; }
-for iosched in MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER IOSCHED_BFQ BFQ_GROUP_IOSCHED MQ_IOSCHED_ADIOS; do
+for iosched in MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER IOSCHED_BFQ BFQ_GROUP_IOSCHED MQ_IOSCHED_ADIOS MQ_IOSCHED_DEFAULT_ADIOS; do
 	! grep -qE "^CONFIG_$iosched=[ym]" "$O/.config" || { echo "config_gki: I/O scheduler CONFIG_$iosched is still enabled"; exit 1; }
 done
-if [ "$PERF" = 0 ]; then
-	for h in CFI FORTIFY_SOURCE STACKPROTECTOR_STRONG UBSAN KFENCE; do
+if [ "$HARDENED" = 1 ]; then
+	for h in CFI FORTIFY_SOURCE STACKPROTECTOR_STRONG UBSAN KFENCE KFENCE_DEFERRABLE KASAN_HW_TAGS HARDENED_USERCOPY BUG_ON_DATA_CORRUPTION LIST_HARDENED INIT_ON_ALLOC_DEFAULT_ON SHUFFLE_PAGE_ALLOCATOR; do
 		grep -q "^CONFIG_$h=y" "$O/.config" || { echo "config_gki: official GKI hardening CONFIG_$h is off"; exit 1; }
 	done
+	grep -qE '^CONFIG_ANDROID_BINDER_IPC_RUST=[ym]' "$O/.config" \
+		|| { echo "config_gki: CONFIG_ANDROID_BINDER_IPC_RUST is off"; exit 1; }
+	! grep -q '^CONFIG_SLAB_MERGE_DEFAULT=y' "$O/.config" \
+		|| { echo "config_gki: CONFIG_SLAB_MERGE_DEFAULT must be off under hardened mode"; exit 1; }
+	! grep -qx 'CONFIG_KFENCE_SAMPLE_INTERVAL=0' "$O/.config" \
+		|| { echo "config_gki: CONFIG_KFENCE_SAMPLE_INTERVAL must not be 0 under hardened mode"; exit 1; }
 fi
 if [ "$PERF" = 1 ]; then
 	# every switch that did not take, then stop

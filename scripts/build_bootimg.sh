@@ -42,8 +42,9 @@ RAMOOPS="$RAMOOPS ramoops.console_pin=98304"
 # the console level to 1 and left only KERN_EMERG -- k618_load and oopses -- in the pstore log from
 # then on (test-15 to test-31: every driver and init message after 0.74 s was missing)
 BASE="printk.devkmsg=on log_buf_len=16M sysctl.kernel.panic_on_oops=0 panic=5 initcall_blacklist=qcom_geni_serial_init android_arch_task_struct_size=1024 erofs.reserved_pages=64 restrict_cma_redirect=false sysctl.kernel.sched_util_clamp_min_rt_default=0"
-# the performance tuning (OP13_PERF=1; default 0 here to preserve official GKI hardening): hardware-tag KASAN and the usercopy checks off at boot
-if [ "${OP13_PERF:-0}" = 1 ]; then BASE="$BASE kasan=off hardened_usercopy=off"; fi
+# Official GKI hardening (OP13_HARDENED=1 by default): keep hardware-tag KASAN and hardened_usercopy
+# enabled at boot even when OP13_PERF=1. Only opt-out OP13_HARDENED=0 disables them.
+if [ "${OP13_PERF:-1}" = 1 ] && [ "${OP13_HARDENED:-1}" = 0 ]; then BASE="$BASE kasan=off hardened_usercopy=off"; fi
 [ "$LOGGER" = 1 ] && BASE="$BASE $RAMOOPS"
 # With the logger (FULL, below): op13_deadline=60 -- no zygote after 60 s logs the boot's blocked
 # tasks (tools/prep_common.sh). panic=0 (after BASE's
@@ -136,6 +137,11 @@ for f in "$K"/*.ko; do HAVE[$(canon "$f")]=1; done
 gki_n=0
 while read -r f; do
 	[ -n "${HAVE[$(canon "$f")]}" ] && continue
+	# GKI 6.18.39+ adds in-tree coresight-* clients built against GKI's coresight.ko, which conflict
+	# with Qualcomm SoC's coresight.ko (different symbol CRCs and missing QCOM exports; JlANBA 24db634).
+	if [ -n "${HAVE[coresight]}" ]; then
+		case "$(basename "$f")" in coresight-*.ko) continue ;; esac
+	fi
 	cp "$f" "$K/" && gki_n=$((gki_n + 1))
 done < <(find "$ROOT/out/gki-staging" -name '*.ko')
 echo "build_bootimg: $vendor_n vendor modules, $gki_n of the kernel's own"

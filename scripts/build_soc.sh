@@ -69,6 +69,7 @@ for round in $(seq 1 10); do
 		"$ROOT/out/gki-staging" "$DROP" > "$ROOT/out/soc-selected.txt"
 	# shellcheck disable=SC2046
 	python3 -I "$REF/k618_soc_kbuild.py" kbuild "$S" "$KC/.config" "$O/.config" $(cat "$ROOT/out/soc-selected.txt")
+	grep -q '^CONFIG_HWMON=y$' "$O/.config" && sed -i '/^obj-m += hwmon\.o$/d; /^hwmon-y :=/d' "$S/Kbuild" || true
 	find "$S" -name '*.ko' -delete
 	start=$(date +%s)
 	set +e
@@ -97,6 +98,7 @@ if [ $rc -ne 0 ] && [ -s "$ROOT/out/soc-forced-mods.txt" ]; then
 		"$ROOT/out/gki-staging" "$DROP" > "$ROOT/out/soc-selected.txt"
 	# shellcheck disable=SC2046
 	python3 -I "$REF/k618_soc_kbuild.py" kbuild "$S" "$KC/.config" "$O/.config" $(cat "$ROOT/out/soc-selected.txt")
+	grep -q '^CONFIG_HWMON=y$' "$O/.config" && sed -i '/^obj-m += hwmon\.o$/d; /^hwmon-y :=/d' "$S/Kbuild" || true
 	find "$S" -name '*.ko' -delete
 	set +e
 	"${KMAKE[@]}" M="$S" -k -j"$J" modules > "$LOG" 2>&1
