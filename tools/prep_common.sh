@@ -1189,6 +1189,46 @@ if [ "$MEMCOMP" = 1 ] && [ -d "$ROOT/patches/memcomp" ]; then
 		|| { echo "memcomp: mm/memcomp.c or config MEMCOMP missing"; exit 1; }
 fi
 
+# Local stability & memcomp fixes (patches/local/*.patch), applied idempotently regardless of OP13_PERF
+if [ -d "$ROOT/patches/local" ]; then
+	for p in "$ROOT"/patches/local/*.patch; do
+		[ -f "$p" ] || continue
+		git -C "$C" apply --reverse --check "$p" 2> /dev/null && continue
+		git -C "$C" apply --check "$p" || { echo "local patch: $(basename "$p") does not apply"; exit 1; }
+		git -C "$C" apply "$p"
+		echo "local patch: $(basename "$p")"
+	done
+fi
+
+# Ignore OnePlus bootloader overrides that undo GKI defaults (nohugevmalloc -> 805 MB vmalloc back
+# on 4 KB pages; stack_depot_disable=off -> 16 MB contiguous order-12 table wasted at boot).
+# Zero impact on official GKI hardening (CFI, FORTIFY, STACKPROTECTOR_STRONG, UBSAN, KFENCE, KASAN_HW_TAGS).
+VM=$C/mm/vmalloc.c
+SD_DEPOT=$C/lib/stackdepot.c
+if ! grep -q 'ignoring nohugevmalloc' "$VM"; then
+	python3 -I - "$VM" "$SD_DEPOT" <<'PY2'
+import sys
+vm, sd = sys.argv[1], sys.argv[2]
+def edit(path, old, new):
+	t = open(path).read()
+	assert t.count(old) == 1, f"bootloader_args: {path}: anchor"
+	open(path, "w").write(t.replace(old, new, 1))
+edit(vm,
+     "static int __init set_nohugevmalloc(char *str)\n{\n\tvmap_allow_huge = false;\n\treturn 0;\n}\n",
+     "static int __init set_nohugevmalloc(char *str)\n{\n"
+     "\t/* op13: the bootloader's nohugevmalloc ignored (tools/prep_common.sh) */\n"
+     "\tpr_info(\"vmalloc: ignoring nohugevmalloc (vmap_allow_huge=%d)\\n\", vmap_allow_huge);\n"
+     "\treturn 0;\n}\n")
+edit(sd,
+     "static int __init disable_stack_depot(char *str)\n{\n\treturn kstrtobool(str, &stack_depot_disabled);\n}\n",
+     "static int __init disable_stack_depot(char *str)\n{\n"
+     "\t/* op13: =on only; the bootloader's later =off ignored (tools/prep_common.sh) */\n"
+     "\tbool val;\n\tint ret = kstrtobool(str, &val);\n\n"
+     "\tif (!ret && val)\n\t\tstack_depot_disabled = true;\n\treturn ret;\n}\n")
+PY2
+	echo "bootloader_args: nohugevmalloc & stack_depot_disable=off ignored"
+fi
+
 # the performance tuning (above, optional; OP13_PERF=0 by default)
 [ "$PERF" = 1 ] && python3 -I "$ROOT/tools/perf_tune.py" "$C" "$ROOT/perf"
 

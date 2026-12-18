@@ -588,18 +588,20 @@ def memcomp():
 # tables, back on 4 KB pages) and stack_depot_disable=off (gki_defconfig's =on turned back: a 16 MB
 # order-12 hash table taken from memblock at boot). The first is ignored, the second can only disable
 def bootloader_args():
-    edit("mm/vmalloc.c",
-         "static int __init set_nohugevmalloc(char *str)\n{\n\tvmap_allow_huge = false;\n\treturn 0;\n}\n",
-         "static int __init set_nohugevmalloc(char *str)\n{\n"
-         "\t/* op13 perf: the bootloader's nohugevmalloc ignored (tools/perf_tune.py) */\n"
-         "\tpr_info(\"vmalloc: ignoring nohugevmalloc (vmap_allow_huge=%d)\\n\", vmap_allow_huge);\n"
-         "\treturn 0;\n}\n")
-    edit("lib/stackdepot.c",
-         "static int __init disable_stack_depot(char *str)\n{\n\treturn kstrtobool(str, &stack_depot_disabled);\n}\n",
-         "static int __init disable_stack_depot(char *str)\n{\n"
-         "\t/* op13 perf: =on only; the bootloader's later =off ignored (tools/perf_tune.py) */\n"
-         "\tbool val;\n\tint ret = kstrtobool(str, &val);\n\n"
-         "\tif (!ret && val)\n\t\tstack_depot_disabled = true;\n\treturn ret;\n}\n")
+    if "ignoring nohugevmalloc" not in read("mm/vmalloc.c"):
+        edit("mm/vmalloc.c",
+             "static int __init set_nohugevmalloc(char *str)\n{\n\tvmap_allow_huge = false;\n\treturn 0;\n}\n",
+             "static int __init set_nohugevmalloc(char *str)\n{\n"
+             "\t/* op13 perf: the bootloader's nohugevmalloc ignored (tools/perf_tune.py) */\n"
+             "\tpr_info(\"vmalloc: ignoring nohugevmalloc (vmap_allow_huge=%d)\\n\", vmap_allow_huge);\n"
+             "\treturn 0;\n}\n")
+    if "bootloader's later =off ignored" not in read("lib/stackdepot.c"):
+        edit("lib/stackdepot.c",
+             "static int __init disable_stack_depot(char *str)\n{\n\treturn kstrtobool(str, &stack_depot_disabled);\n}\n",
+             "static int __init disable_stack_depot(char *str)\n{\n"
+             "\t/* op13 perf: =on only; the bootloader's later =off ignored (tools/perf_tune.py) */\n"
+             "\tbool val;\n\tint ret = kstrtobool(str, &val);\n\n"
+             "\tif (!ret && val)\n\t\tstack_depot_disabled = true;\n\treturn ret;\n}\n")
 
 
 # ---- hot text on a 64 KB boundary (walunt236, opt/common_fix.py, 63d87b8) ----

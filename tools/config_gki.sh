@@ -49,11 +49,16 @@ for c in $GKI_MODS; do args="$args -m $c"; done
 # addrtype" (transparent proxies, firewall scripts), IPv6 NAT and MASQUERADE (IPv6 tethering and
 # forwarding; IPv4's is in GKI), ipset with "-m set" (one set instead of thousands of rules)
 NF_SW="IP_NF_TARGET_TTL IP6_NF_TARGET_HL NETFILTER_XT_MATCH_ADDRTYPE IP6_NF_NAT IP6_NF_TARGET_MASQUERADE IP_SET IP_SET_HASH_IP IP_SET_HASH_NET IP_SET_HASH_IPPORT IP_SET_HASH_NETPORT IP_SET_LIST_SET NETFILTER_XT_SET"
-# BBRv3 + fq as default TCP congestion control / qdisc, and ALL block I/O schedulers disabled (default: none)
+# BBRv3 + fq as default TCP congestion control / qdisc, ALL block I/O schedulers disabled (default: none),
+# plus zero-hardening-loss power efficiency (KFENCE_DEFERRABLE stops 2Hz non-deferrable idle wakeups
+# while keeping 100% KFENCE protection; RCU_LAZY enabled by default; WQ_POWER_EFFICIENT_DEFAULT;
+# PREEMPT_LAZY keeps RT/DL/UX immediate preemption while cutting fair-task thrashing; SCHED_PROXY_EXEC=n).
 $C/scripts/config --file "$O/.config" $args -d STATIC_USERMODEHELPER \
 	-e DEBUG_INFO_BTF -e MODULE_ALLOW_BTF_MISMATCH -e MEMCG_V1 \
 	-e RUST -e GENDWARFKSYMS -d MODULE_SIG_SHA1 -e MODULE_SIG_SHA256 --set-val LOG_BUF_SHIFT 18 \
 	-d HWMON -d CORESIGHT -e PID_IN_CONTEXTIDR -e CMDLINE_EXTEND -e KSU -e NOMOUNT -e FGETPRIORITY -e TMPFS_XATTR -e TMPFS_POSIX_ACL \
+	-e KFENCE_DEFERRABLE -e RCU_LAZY -d RCU_LAZY_DEFAULT_OFF -e RCU_NOCB_CPU_DEFAULT_ALL \
+	-e WQ_POWER_EFFICIENT_DEFAULT -d SCHED_PROXY_EXEC -d PREEMPT -e PREEMPT_LAZY \
 	$(printf -- '-e %s ' $NF_SW) \
 	-e TCP_CONG_ADVANCED -e TCP_CONG_BBR -d DEFAULT_CUBIC -e DEFAULT_BBR --set-str DEFAULT_TCP_CONG bbr \
 	-e NET_SCH_DEFAULT -e NET_SCH_FQ -e NET_SCH_FQ_CODEL -e DEFAULT_FQ --set-str DEFAULT_NET_SCH fq \
@@ -91,10 +96,18 @@ if [ "$MEMCOMP" = 1 ]; then
 	done
 	grep -qx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="lz4"' "$O/.config" \
 		|| { echo "config_gki: MEMCOMP_DEFAULT_COMPRESSOR is not lz4"; exit 1; }
+	grep -qx 'CONFIG_ZSMALLOC_CHAIN_SIZE=16' "$O/.config" \
+		|| { echo "config_gki: ZSMALLOC_CHAIN_SIZE is not 16"; exit 1; }
 	for z in ZRAM ZSWAP; do
 		! grep -qE "^CONFIG_$z=[ym]" "$O/.config" || { echo "config_gki: CONFIG_$z must be off with memcomp"; exit 1; }
 	done
 fi
+for pw in KFENCE_DEFERRABLE RCU_LAZY RCU_NOCB_CPU_DEFAULT_ALL WQ_POWER_EFFICIENT_DEFAULT PREEMPT_LAZY; do
+	grep -q "^CONFIG_$pw=y" "$O/.config" || { echo "config_gki: power knob CONFIG_$pw did not take"; exit 1; }
+done
+for off in RCU_LAZY_DEFAULT_OFF SCHED_PROXY_EXEC; do
+	! grep -qE "^CONFIG_$off=[ym]" "$O/.config" || { echo "config_gki: CONFIG_$off must be off"; exit 1; }
+done
 grep -qx "CONFIG_LOCALVERSION=\"$KNAME\"" "$O/.config" || { echo "config_gki: LOCALVERSION mismatch"; exit 1; }
 grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' "$O/.config" || { echo "config_gki: DEFAULT_TCP_CONG is not bbr"; exit 1; }
 grep -qx 'CONFIG_DEFAULT_NET_SCH="fq"' "$O/.config" || { echo "config_gki: DEFAULT_NET_SCH is not fq"; exit 1; }
@@ -102,7 +115,7 @@ for iosched in MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER IOSCHED_BFQ BFQ_GROUP_IOSCHE
 	! grep -qE "^CONFIG_$iosched=[ym]" "$O/.config" || { echo "config_gki: I/O scheduler CONFIG_$iosched is still enabled"; exit 1; }
 done
 if [ "$PERF" = 0 ]; then
-	for h in CFI FORTIFY_SOURCE STACKPROTECTOR_STRONG UBSAN; do
+	for h in CFI FORTIFY_SOURCE STACKPROTECTOR_STRONG UBSAN KFENCE; do
 		grep -q "^CONFIG_$h=y" "$O/.config" || { echo "config_gki: official GKI hardening CONFIG_$h is off"; exit 1; }
 	done
 fi

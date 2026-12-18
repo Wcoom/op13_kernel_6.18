@@ -178,6 +178,48 @@ FIXES = [
         "} while (0)\n",
         "op13: rate-limited per call site",
     ),
+    # charger gauge: OPLUS_IC_FUNC_GAUGE_GET_GAUGE_TYPE is unsupported (-ENOTSUPP/-524) on OP13's
+    # gauge IC, logging chg_err every 5s (~961 lines/98m). Match line 2232's rc != -ENOTSUPP guard.
+    (
+        "vendor/oplus/kernel/charger/**/v2/mms/oplus_mms_gauge.c",
+        "\tif (rc < 0) {\n"
+        '\t\tchg_err("can\'t get gauge type, rc=%d\\n", rc);\n'
+        "\t\treturn GAUGE_TYPE_UNKNOW;\n"
+        "\t}\n",
+        "\tif (rc < 0) {\n"
+        "\t\tif (rc != -ENOTSUPP)\t/* op13: unsupported on OP13 gauge IC (scripts/vendor_fix.py) */\n"
+        '\t\t\tchg_err("can\'t get gauge type, rc=%d\\n", rc);\n'
+        "\t\treturn GAUGE_TYPE_UNKNOW;\n"
+        "\t}\n",
+        "op13: unsupported on OP13 gauge IC",
+    ),
+    # charger ADSP UFCS: success-path debug dump was logged as chg_err (~492 lines/98m).
+    (
+        "vendor/oplus/kernel/charger/**/v2/charger_ic/oplus_hal_adsp.c",
+        '\tchg_err("src_info_l = 0x%llx, src_info_h = 0x%llx, *src_info = 0x%llx\\n", src_info_l, src_info_h, *src_info);\n',
+        '\tchg_debug("src_info_l = 0x%llx, src_info_h = 0x%llx, *src_info = 0x%llx\\n", src_info_l, src_info_h, *src_info);\t/* op13: success path */\n',
+        "op13: success path",
+    ),
+    # waker_identify: unconditional pr_info on every task start/removed (~1670 lines/98m) despite
+    # global_debug gating the rest of the driver.
+    (
+        "vendor/oplus/kernel/cpu/waker_identify/waker_identify.c",
+        '\tpr_info("[waker_identify] %d removed", node->seed_pid);\n',
+        '\tpr_debug("[waker_identify] %d removed", node->seed_pid);\t/* op13 */\n',
+        'pr_debug("[waker_identify] %d removed", node->seed_pid);',
+    ),
+    (
+        "vendor/oplus/kernel/cpu/waker_identify/waker_identify.c",
+        '\t\t\tpr_info("[waker_identify] %d removed", tmp->seed_pid);\n',
+        '\t\t\tpr_debug("[waker_identify] %d removed", tmp->seed_pid);\t/* op13 */\n',
+        'pr_debug("[waker_identify] %d removed", tmp->seed_pid);',
+    ),
+    (
+        "vendor/oplus/kernel/cpu/waker_identify/waker_identify.c",
+        '\tif (task)\n\t\tpr_info("[waker_identify] %d start", pid);\n',
+        '\tif (task)\n\t\tpr_debug("[waker_identify] %d start", pid);\t/* op13 */\n',
+        'pr_debug("[waker_identify] %d start", pid);',
+    ),
 ]
 
 # ---- per call site: a log call statement becomes "{ if (<3 a minute>) <call>; }", built only from what

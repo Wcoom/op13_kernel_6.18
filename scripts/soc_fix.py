@@ -106,6 +106,65 @@ EDITS = [
     # 6.18's blk-crypto calls the standard key type RAW
     ("drivers/mmc/host/cqhci-crypto.c", "profile->key_types_supported = BLK_CRYPTO_KEY_TYPE_STANDARD;",
      "profile->key_types_supported = BLK_CRYPTO_KEY_TYPE_RAW;"),
+    # CoreSight shared "qdss" apb_pclk refcount underflow (132x TAINT_WARN on SM8750):
+    # AMBA bus (drivers/amba/bus.c) already owns and toggles "apb_pclk" for AMBA CoreSight devices.
+    # Upstream 6.18 (d091c6312561) skips apb_pclk on AMBA devices via dev_is_amba(dev), and removed
+    # coresight-stm.c's stray pm_runtime_put(dev) before -EPROBE_DEFER (which underflowed the shared
+    # "qdss" clk_core enable/prepare counts, later tripping WARN in funnel_runtime_suspend).
+    ("include/linux/coresight.h",
+     "static inline struct clk *coresight_get_enable_apb_pclk(struct device *dev)\n{\n\tstruct clk *pclk;\n\tint ret;\n\n\tpclk = clk_get(dev, \"apb_pclk\");\n",
+     "static inline struct clk *coresight_get_enable_apb_pclk(struct device *dev)\n{\n\tstruct clk *pclk;\n\tint ret;\n\n"
+     "\t/* op13: AMBA bus already owns apb_pclk (upstream d091c6312561, scripts/soc_fix.py) */\n"
+     "\tif (dev_is_amba(dev))\n\t\treturn NULL;\n\n\tpclk = clk_get(dev, \"apb_pclk\");\n"),
+    ("drivers/hwtracing/coresight/coresight-stm.c",
+     "\tif (stm_register_device(dev, &drvdata->stm, THIS_MODULE)) {\n"
+     "\t\tdev_info(dev,\n"
+     "\t\t\t \"%s : stm_register_device failed, probing deferred\\n\",\n"
+     "\t\t\t desc.name);\n"
+     "\t\tpm_runtime_put(dev);\n"
+     "\t\treturn -EPROBE_DEFER;\n\t}\n",
+     "\tif (stm_register_device(dev, &drvdata->stm, THIS_MODULE)) {\n"
+     "\t\tdev_info(dev,\n"
+     "\t\t\t \"%s : stm_register_device failed, probing deferred\\n\",\n"
+     "\t\t\t desc.name);\n"
+     "\t\t/* op13: amba_probe disables pclk on error; extra pm_runtime_put underflows qdss */\n"
+     "\t\treturn -EPROBE_DEFER;\n\t}\n"),
+    ("drivers/hwtracing/coresight/coresight-funnel.c",
+     "static int funnel_runtime_resume(struct device *dev)\n{\n"
+     "\tstruct funnel_drvdata *drvdata = dev_get_drvdata(dev);\n\n"
+     "\tif (drvdata && !IS_ERR(drvdata->atclk))\n"
+     "\t\tclk_prepare_enable(drvdata->atclk);\n\n"
+     "\tif (drvdata && !IS_ERR_OR_NULL(drvdata->pclk))\n"
+     "\t\tclk_prepare_enable(drvdata->pclk);\n"
+     "\treturn 0;\n}\n",
+     "static int funnel_runtime_resume(struct device *dev)\n{\n"
+     "\tstruct funnel_drvdata *drvdata = dev_get_drvdata(dev);\n"
+     "\tint ret;\n\n"
+     "\t/* op13: propagate clk errors and unwind on failure (scripts/soc_fix.py) */\n"
+     "\tif (drvdata && !IS_ERR(drvdata->atclk)) {\n"
+     "\t\tret = clk_prepare_enable(drvdata->atclk);\n"
+     "\t\tif (ret)\n\t\t\treturn ret;\n"
+     "\t}\n\n"
+     "\tif (drvdata && !IS_ERR_OR_NULL(drvdata->pclk)) {\n"
+     "\t\tret = clk_prepare_enable(drvdata->pclk);\n"
+     "\t\tif (ret) {\n"
+     "\t\t\tif (!IS_ERR(drvdata->atclk))\n"
+     "\t\t\t\tclk_disable_unprepare(drvdata->atclk);\n"
+     "\t\t\treturn ret;\n"
+     "\t\t}\n"
+     "\t}\n"
+     "\treturn 0;\n}\n"),
+    # qcom-hv-haptics: OnePlus debug macro redirected every dev_dbg() in the 9200-line driver to
+    # dev_err(), flooding dmesg (~4200 lines/98m), plus two normal-path dev_err prints.
+    ("drivers/input/misc/qcom-hv-haptics.c",
+     "#ifdef OPLUS_FEATURE_CHG_BASIC\n#undef dev_dbg\n#define dev_dbg dev_err\n#endif\n",
+     "/* op13: keep dev_dbg at debug level (scripts/soc_fix.py) */\n"),
+    ("drivers/input/misc/qcom-hv-haptics.c",
+     "\tdev_err(chip->dev, \"haptics_enable_play, 0xf209=0x%x\\n\", val);\n",
+     "\tdev_dbg(chip->dev, \"haptics_enable_play, 0xf209=0x%x\\n\", val);\t/* op13 */\n"),
+    ("drivers/input/misc/qcom-hv-haptics.c",
+     "\t\tdev_err(chip->dev, \"aac fill time %d\\n\", fill);\n",
+     "\t\tdev_dbg(chip->dev, \"aac fill time %d\\n\", fill);\t/* op13 */\n"),
 ]
 
 # files the generic 6.18 API rules (scripts/vendor_fix618.py) are run on: SoC modules the stock

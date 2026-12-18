@@ -1,0 +1,58 @@
+From: Local OP13 Maintenance <local@op13>
+Date: Fri, 18 Dec 2026 02:50:00 +0800
+Subject: [PATCH] mm: memcomp: honor zero swappiness and report precise mincore residency
+
+1. memcomp_tune_swappiness() in mm/memcomp.c overwrote incoming *swappiness
+   even when the caller explicitly requested file-only reclaim (*swappiness == 0,
+   e.g. memcg memory.swappiness=0 or vm.swappiness=0). Return early when !*swappiness.
+2. Backport nakixii/linux commit fa613394c03d semantics to mm/mincore.c:
+   non_swap_entry() matched SWP_MEMCOMP and made mincore(2) falsely report
+   compressed anon pages as resident. Query memcomp_entry_resident() for
+   SWP_MEMCOMP entries (covering both anon PTEs and shmem page-cache tokens).
+---
+ mm/memcomp.c | 2 ++
+ mm/mincore.c | 8 ++++++--
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/mm/memcomp.c b/mm/memcomp.c
+index 4aee69219..9c433aa81 100644
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -3434,6 +3434,8 @@ static void memcomp_tune_swappiness(void *data, int *swappiness)
+ 	s64 stored;
+ 
+ 	if (!memcomp_available())
++		return;
++	if (!*swappiness)
+ 		return;
+ 	limit = ((u64)totalram_pages() << PAGE_SHIFT) / 100 *
+ 		READ_ONCE(memcomp_max_stored_pct);
+diff --git a/mm/mincore.c b/mm/mincore.c
+index 6389098f8..b21df5d3c 100644
+--- a/mm/mincore.c
++++ b/mm/mincore.c
+@@ -16,6 +16,7 @@
+ #include <linux/swap.h>
+ #include <linux/swapops.h>
+ #include <linux/shmem_fs.h>
++#include <linux/memcomp.h>
+ #include <linux/hugetlb.h>
+ #include <linux/pgtable.h>
+ #include <linux/page_size_compat.h>
+@@ -59,8 +60,11 @@ static unsigned char mincore_swap(swp_entry_t entry, bool shmem)
+ 	 * Shmem mapping may contain swapin error entries, which are
+ 	 * absent. Page table may contain migration or hwpoison
+ 	 * entries which are always uptodate.
+ 	 */
+-	if (non_swap_entry(entry))
+-		return !shmem;
++	if (non_swap_entry(entry)) {
++		if (is_memcomp_entry(entry))
++			return memcomp_entry_resident(swp_offset(entry)) == 1;
++		return !shmem;
++	}
+ 
+ 	if (!IS_ENABLED(CONFIG_SWAP)) {
+ 		WARN_ON(1);
+-- 
+2.50.1
