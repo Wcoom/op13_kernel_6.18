@@ -927,6 +927,38 @@ EDITS = [
     ("ipa_v3/rmnet_ipa.c",
      "#define MAX_NUM_OF_MUX_CHANNEL  15 /* max mux channels */\n",
      "#define MAX_NUM_OF_MUX_CHANNEL  32 /* op13: ColorOS 17 uses rmnet_data0..16 + r_rmnet_data0..3 (scripts/oplus_fix.py) */\n"),
+    # OP13's 6.6 qcacld-3.0 has a broken >= 6.7.0 stub for hdd_wiphy_lock/unlock: it blindly calls
+    # wiphy_lock(wiphy) ignoring dev_ptr. SoftAP/hostapd (hdd_chan_change_notify_update /
+    # hdd_chan_change_started_notify) calls hdd_wiphy_lock(NULL, dev->ieee80211_ptr), which on 6.18
+    # dereferences NULL wiphy->mtx inside mutex_lock(0x0) and panics when enabling Wi-Fi hotspot.
+    ("qcacld-3.0/core/hdd/inc/wlan_hdd_main.h",
+     "#else\n"
+     "static inline void hdd_wiphy_lock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
+     "{\n"
+     "\twiphy_lock(wiphy);\n"
+     "}\n\n"
+     "static inline void hdd_wiphy_unlock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
+     "{\n"
+     "\twiphy_unlock(wiphy);\n"
+     "}\n"
+     "#endif\n",
+     "#else\n"
+     "/* op13: 6.7+ callers pass (NULL, dev->ieee80211_ptr); fall back to dev_ptr->wiphy (scripts/oplus_fix.py) */\n"
+     "static inline void hdd_wiphy_lock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
+     "{\n"
+     "\tif (wiphy)\n"
+     "\t\twiphy_lock(wiphy);\n"
+     "\telse if (dev_ptr && dev_ptr->wiphy)\n"
+     "\t\twiphy_lock(dev_ptr->wiphy);\n"
+     "}\n\n"
+     "static inline void hdd_wiphy_unlock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
+     "{\n"
+     "\tif (wiphy)\n"
+     "\t\twiphy_unlock(wiphy);\n"
+     "\telse if (dev_ptr && dev_ptr->wiphy)\n"
+     "\t\twiphy_unlock(dev_ptr->wiphy);\n"
+     "}\n"
+     "#endif\n"),
     # datarmnet-ext, the OnePlus 13's own copy (obfuscated; the reference's rules in k618_tp_fix.py
     # only match the OnePlus 15's plain source): rmnet_shs and rmnet_perf failed to build and the
     # OnePlus 15's were shipped instead (every build up to test-78) -- an rmnet_shs whose /proc/shs has

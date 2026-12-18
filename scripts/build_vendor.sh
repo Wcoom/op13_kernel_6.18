@@ -513,6 +513,7 @@ while IFS='|' read -r rel want; do
 	*) grep -qF -- "$want" "$f" || { echo "build_vendor: fix check: $rel lacks '$want'"; fixbad=1; } ;;
 	esac
 done <<'FIXES'
+vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/inc/wlan_hdd_main.h|dev_ptr->wiphy
 vendor/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c|MAX_NUM_OF_MUX_CHANNEL  32
 vendor/qcom/opensource/datarmnet-ext/shs/rmnet_shs_main.c|numa_drop_add(&DATARMNETe95ad852b4->
 vendor/qcom/opensource/datarmnet-ext/perf/rmnet_perf_tcp.c|!tcp_hashinfo
