@@ -1,27 +1,47 @@
-name: build
+name: Build OP13 6.18 Kernel
 
-# Started by hand only (gh workflow run build.yml --ref <branch>): every build is tested from dev,
-# and main only gets what was already built and tested there, so a push to main building it again
-# was a second, identical build at every release merge
+# 触发条件：
+# 1. 推送任意新 commit 到 local-6.18-lts：立即取消正在运行的旧 Action，重新拉取最新源码在云端编译
+# 2. KernelSU 自动更新工作流（watch-kernelsu.yml）更新 configs/kernelsu.pin 后主动派发
+# 3. 手动触发 workflow_dispatch
 on:
+  push:
+    branches:
+      - local-6.18-lts
   workflow_dispatch:
     inputs:
-      logger:
-        description: Bring-up logger (RAM log, boot deadline, held restarts; tools/prep_common.sh)
-        type: boolean
-        default: false
       perf:
-        description: Performance tuning (perf/, tools/perf_tune.py; from walunt236/op13_kernel_6.18)
+        description: 启用零降安全性能优化（Google AutoFDO + O2/O3 混合 + 21 项回移 + Oryon 调优）
+        type: boolean
+        default: true
+      hardened:
+        description: 保留全部 15 项官方 GKI 安全加固（OP13_HARDENED=1）
         type: boolean
         default: true
       memcomp:
-        description: memcomp in place of zram (perf/memcomp, from walunt236; experimental, needs perf)
+        description: 启用 nakixii memcomp（0001-0016 直调 LZ4，替代 zram/zswap）
+        type: boolean
+        default: true
+      logger:
+        description: 启用启动调试日志（ramoops/deadline/hold_reboot，日常发布保持关闭）
         type: boolean
         default: false
+      publish_release:
+        description: 编译并校验全部通过后自动发布/更新 GitHub Release
+        type: boolean
+        default: true
+      trigger_reason:
+        description: 触发原因备注（由 watch-kernelsu.yml 或手动填写）
+        type: string
+        default: ''
 
+# 有新 commit 或新触发时，立即中止当前分支正在运行的编译 Action 并重新拉取最新源码编译
 concurrency:
-  group: build-${{ github.ref }}
+  group: op13-kernel-build-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -29,24 +49,31 @@ jobs:
     timeout-minutes: 340
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 9G
+      CCACHE_MAXSIZE: 3.5G
+      CI_CCACHE_MAXSIZE: 3.5G
       CCACHE_COMPRESS: 'true'
-      OP13_LOGGER: ${{ inputs.logger && '1' || '0' }}
-      OP13_PERF: ${{ inputs.perf && '1' || '0' }}
-      OP13_MEMCOMP: ${{ inputs.memcomp && '1' || '0' }}
+      CCACHE_COMPRESSLEVEL: '1'
+      CACHE_REPO: ${{ vars.CACHE_REPO || 'Wcoom/op13_kernel_6.18_cache' }}
+      HOST_TOOLS_DIR: /home/runner/host-tools
+      OP13_PERF: ${{ github.event_name == 'workflow_dispatch' && (inputs.perf && '1' || '0') || '1' }}
+      OP13_HARDENED: ${{ github.event_name == 'workflow_dispatch' && (inputs.hardened && '1' || '0') || '1' }}
+      OP13_MEMCOMP: ${{ github.event_name == 'workflow_dispatch' && (inputs.memcomp && '1' || '0') || '1' }}
+      OP13_LOGGER: ${{ github.event_name == 'workflow_dispatch' && (inputs.logger && '1' || '0') || '0' }}
+      PUBLISH_RELEASE: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release && 'true' || 'false') || 'true' }}
+      TRIGGER_REASON: ${{ github.event_name == 'workflow_dispatch' && inputs.trigger_reason || github.event.head_commit.message }}
+      OP13_RAM_TMP: /dev/shm/op13-kbuild-tmp
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository source
+        uses: actions/checkout@v4
 
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
             /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
           sudo docker image prune -af > /dev/null || true
-          df -h /
+          df -h / /dev/shm
 
-      # 32 GB of swap on /mnt (never less than 16): the runner has 16 GB, and lost communication when
-      # a link ran out of it (ThinLTO, test-79)
-      - name: Swap
+      - name: Setup swap (maximize memory headroom)
         run: |
           sudo swapoff -a || true
           avail=$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)
@@ -54,31 +81,33 @@ jobs:
           [ "$size" -ge 16 ] || { echo "::error::only ${avail}G free on /mnt, no room for 16G of swap"; exit 1; }
           sudo fallocate -l "${size}G" /mnt/op13.swap && sudo chmod 600 /mnt/op13.swap
           sudo mkswap -q /mnt/op13.swap && sudo swapon /mnt/op13.swap
-          free -h; df -h /mnt
+          free -h; nproc
 
-      - name: Restore host tools (pahole, bindgen)
+      - name: Pull persistent cloud cache (ccache + host-tools)
+        env:
+          CACHE_REPO_SSH_KEY: ${{ secrets.CACHE_REPO_SSH_KEY }}
+        run: |
+          if [ -n "${CACHE_REPO_SSH_KEY:-}" ]; then
+            bash scripts/ci_cache.sh pull
+          else
+            echo "::warning::CACHE_REPO_SSH_KEY is not set; skipping persistent cache repo pull"
+          fi
+
+      - name: Cache Google Clang r596125
         uses: actions/cache@v4
         with:
-          path: ~/host-tools
-          key: host-tools-pahole1.30-bindgen0.72.1-noble
+          path: toolchain/clang-r596125
+          key: clang-r596125-4a7d0a5e443c
 
-      - name: Host packages
+      - name: Install host packages, Clang r596125, Rust 1.91.1, pahole & bindgen
         run: |
-          # LLVM 22 from apt.llvm.org: the major Android built android17-6.18 with (its pinned
-          # clang-r584948c is 22.0.1; the LTS branch moved to r596125, build.config.constants -- the
-          # kernel builds with either, and every module is ours); Ubuntu 24.04 only has up to 19, and
-          # googlesource serves the r584948c archive too slowly for every run (a54c64a)
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
-          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list > /dev/null
           sudo apt-get update -qq
           sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev libdw-dev zlib1g-dev cmake cpio lz4 zstd \
-            ccache kmod python3 clang-22 lld-22 llvm-22 zip unzip qemu-user-static
-          /usr/lib/llvm-22/bin/clang --version | head -1
-          # pahole (the kernel's BTF): Ubuntu 24.04's 1.25 stops at 4096 per-CPU variables and writes
-          # BTF 6.18's resolve_btfids refuses ("load BTF from vmlinux.unstripped: Invalid argument",
-          # run 45375007648); 1.30 from its release tag
-          # (pahole and bindgen are kept in ~/host-tools between runs: built once, not every time)
-          T=$HOME/host-tools
+            ccache kmod python3 zip unzip rsync curl git qemu-user-static
+          # Fetch Google ACK official clang-r596125 (22.0.2) if not restored from actions/cache
+          bash scripts/get_clang.sh
+          T="$HOST_TOOLS_DIR"
+          mkdir -p "$T/bin"
           if [ ! -x "$T/bin/pahole" ]; then
             git clone -q --depth 1 --branch v1.30 --recurse-submodules --shallow-submodules \
               https://github.com/acmel/dwarves /tmp/dwarves
@@ -86,32 +115,22 @@ jobs:
               -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$T" > /dev/null
             make -C /tmp/dwarves/build -j"$(nproc)" > /dev/null
             make -C /tmp/dwarves/build install > /dev/null
+            rm -rf /tmp/dwarves
           fi
           echo "$T/bin" >> "$GITHUB_PATH"
-          export PATH=$T/bin:$PATH
+          export PATH="$T/bin:$PATH"
           pahole --version
-          # Rust (CONFIG_RUST, as gki_defconfig: Android's ashmem is a Rust driver in 6.18, and the
-          # Rust binder module): rustc 1.91.1 as build.config.constants pins (RUSTC_VERSION), with
-          # the standard library's source, and bindgen on clang 22's libclang
           rustup toolchain install 1.91.1 --profile minimal --component rust-src --component rustfmt > /dev/null
           rustup default 1.91.1
-          # bindgen 0.71+ (6.18's rust/bindgen_parameters uses --with-attribute-custom-enum; Ubuntu's
-          # 0.66.1 refused it, run 45406978150)
+          export LIBCLANG_PATH="${{ github.workspace }}/toolchain/clang-r596125/lib"
+          echo "LIBCLANG_PATH=$LIBCLANG_PATH" >> "$GITHUB_ENV"
           [ -x "$T/bin/bindgen" ] || cargo install -q bindgen-cli --version 0.72.1 --locked --root "$T"
-          echo "LIBCLANG_PATH=/usr/lib/llvm-22/lib" >> "$GITHUB_ENV"
           rustc --version; bindgen --version
 
-      - name: Sources
+      - name: Fetch kernel, KernelSU, modules & AnyKernel3 sources
         run: bash scripts/fetch.sh
 
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: .ccache
-          key: ccache-${{ github.run_id }}
-          restore-keys: ccache-
-
-      - name: Build GKI kernel
+      - name: Build GKI kernel (Google AutoFDO + O2/O3 hybrid + built-in KernelSU)
         run: bash scripts/build_gki.sh
 
       - name: Build SoC modules (sun)
@@ -119,7 +138,7 @@ jobs:
         continue-on-error: true
         run: bash scripts/build_soc.sh
 
-      - name: Build techpack modules (sun)
+      - name: Build Qualcomm techpack modules (sun)
         id: tp
         continue-on-error: true
         run: bash scripts/build_tp.sh
@@ -134,44 +153,38 @@ jobs:
         continue-on-error: true
         run: bash scripts/build_extra.sh
 
-      # (WALT too: scripts/build_walt.sh, run by build_vendor.sh between OnePlus' modules it needs and
-      # those that need it)
-      - name: Build every other OnePlus driver (from OnePlus' Bazel definitions) and WALT
+      - name: Build OnePlus vendor drivers, WALT & HMBird II
         id: vendor
         continue-on-error: true
         run: bash scripts/build_vendor.sh
 
-      # msm_drm from the OnePlus 13's own display sources with OnePlus' display extension: it links
-      # against OnePlus' modules, so after them; build_tp.sh's OnePlus 15 one stays if it fails
-      - name: Display driver (the OnePlus 13's, with OnePlus' extension)
+      - name: Build OnePlus 13 display driver (msm_drm)
         id: display
         continue-on-error: true
         run: bash scripts/build_display.sh
 
-      # saved before the boot image: a runner lost in its relink (ThinLTO, test-79) took every
-      # compile of the run with it
-      - name: Save ccache
+      # Always merge, deduplicate & push updated ccache + host-tools back to persistent cache repo
+      - name: Merge, deduplicate & upload cloud cache
         if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: .ccache
-          key: ccache-${{ github.run_id }}
+        env:
+          CACHE_REPO_SSH_KEY: ${{ secrets.CACHE_REPO_SSH_KEY }}
+        run: |
+          . scripts/env.sh
+          ccache -s || true
+          if [ -n "${CACHE_REPO_SSH_KEY:-}" ]; then
+            CI_CACHE_COMPILER="$(clang --version | head -1)" bash scripts/ci_cache.sh push
+          fi
 
-      # memory printed every two minutes, so a lost runner's log still says whether it was memory
-      - name: Boot image
+      - name: Build AVB boot images (boot-full.img & boot.img)
         id: bootimg
         continue-on-error: true
         run: |
           (while sleep 120; do echo "mem: $(free -m | awk '/^Mem/{print "used " $3 "M avail " $7 "M"} /^Swap/{print "swap " $3 "M"}' | paste -sd' ')" \
             "top: $(ps -eo rss=,comm= --sort=-rss | head -2 | awk '{printf "%s %dM; ", $2, $1/1024}')"; done) &
-          trap "kill $! 2>/dev/null" EXIT
+          trap "kill $! 2>/dev/null; rm -rf \"$OP13_RAM_TMP\"" EXIT
           bash scripts/build_bootimg.sh
 
-      # the AnyKernel3 zip (scripts/build_ak3.sh: boot-full's kernel into the phone's own boot, so its AVB
-      # footer and patch level stay the ROM's), then flashed onto fake boot partitions with its own
-      # AnyKernel3 steps (scripts/test_ak3.sh): a stock-like boot and boot-full itself. The zip's tools are
-      # arm64: qemu-user's binfmt runs them here
-      - name: AnyKernel3 zip
+      - name: Build & test AnyKernel3 zip (arm64 qemu flash test)
         id: ak3
         if: steps.bootimg.outcome == 'success'
         continue-on-error: true
@@ -182,52 +195,44 @@ jobs:
           bash scripts/test_ak3.sh out/boot/AnyKernel3-op13.zip
           bash scripts/test_ak3.sh out/boot/AnyKernel3-op13.zip out/boot/boot-full.img
 
-      - name: Collect
+      - name: Collect release & diagnostic artifacts
         if: always()
         run: |
-          ccache -s || true
-          mkdir -p dist/gki dist/soc dist/logs
-          cp out/gki/arch/arm64/boot/Image out/gki/.config out/gki/Module.symvers \
-            out/gki/include/config/kernel.release dist/gki/ 2>/dev/null || true
-          [ -d out/gki-staging ] && cp -r out/gki-staging dist/gki/ || true
-          find src/soc -name '*.ko' -exec cp {} dist/soc/ \; 2>/dev/null || true
-          cp src/soc/Module.symvers dist/soc/ 2>/dev/null || true
-          mkdir -p dist/tp && cp out/tpmods/*.ko dist/tp/ 2>/dev/null || true
-          cp -r out/tp-log dist/logs/ 2>/dev/null || true
-          mkdir -p dist/oplus && cp out/oplusmods/*.ko dist/oplus/ 2>/dev/null || true
-          cp -r out/oplus-log dist/logs/ 2>/dev/null || true
-          mkdir -p dist/extra && cp out/extramods/*.ko dist/extra/ 2>/dev/null || true
-          cp -r out/extra-log dist/logs/ 2>/dev/null || true
-          mkdir -p dist/vendor && cp out/vendormods/*.ko dist/vendor/ 2>/dev/null || true
-          cp -r out/vendor-log dist/logs/ 2>/dev/null || true
-          mkdir -p dist/walt && cp out/waltmods/*.ko dist/walt/ 2>/dev/null || true
-          cp -r out/walt-log dist/logs/ 2>/dev/null || true
-          cp -r out/display-log dist/logs/ 2>/dev/null && rm -f dist/logs/display-log/*.ko || true
-          cp out/vendor/modules.json out/vendor/plan.txt dist/logs/ 2>/dev/null || true
-          cp -r out/boot/full dist/logs/full-lists 2>/dev/null || true
+          rm -rf "$OP13_RAM_TMP"
+          mkdir -p dist/logs dist/release
+          cp out/gki/include/config/kernel.release dist/ 2>/dev/null || true
+          cp out/gki/.config dist/ 2>/dev/null || true
+          cp src/pins.lock dist/ 2>/dev/null || true
+          cp out/boot/AnyKernel3-op13.zip out/boot/boot-full.img out/boot/boot.img dist/ 2>/dev/null || true
           cp out/*.log out/*.txt dist/logs/ 2>/dev/null || true
-          cp out/soc-kconfig/.config dist/logs/soc.config 2>/dev/null || true
-          # the zip only, no boot images (from test-98 on): a boot image brings its own patch level
-          cp out/boot/*.zip dist/ 2>/dev/null || true
-          cp src/pins.lock dist/logs/ 2>/dev/null || true
           cp out/boot/*.txt out/boot/*.log out/boot/depmod.err dist/logs/ 2>/dev/null || true
-          cp -r out/boot/stage/rd/lib/modules dist/layer-modules 2>/dev/null && rm -f dist/layer-modules/*.ko || true
-          echo "soc modules: $(ls dist/soc/*.ko 2>/dev/null | wc -l), techpack modules: $(ls dist/tp/*.ko 2>/dev/null | wc -l)"
-          du -sh dist/*
+          cp -r out/vendor-log out/tp-log out/display-log out/walt-log dist/logs/ 2>/dev/null || true
+          rm -f dist/logs/display-log/*.ko 2>/dev/null || true
+          REL=$(cat dist/kernel.release 2>/dev/null || echo "6.18")
+          if [ -f dist/AnyKernel3-op13.zip ] && [ -f dist/boot-full.img ] && [ -f dist/boot.img ]; then
+            cp dist/AnyKernel3-op13.zip dist/boot-full.img dist/boot.img dist/kernel.release dist/pins.lock scripts/00-stop-hmbird-loop.sh dist/release/
+            cp dist/.config "dist/release/config-${REL}"
+            (cd dist/release && sha256sum AnyKernel3-op13.zip boot-full.img boot.img 00-stop-hmbird-loop.sh "config-${REL}" kernel.release pins.lock > SHA256SUMS.txt)
+          fi
+          ls -lh dist/ dist/release/ 2>/dev/null || true
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: op13-618-${{ github.run_number }}
-          path: dist/
+          name: op13-618-${{ github.run_number }}-${{ github.sha }}
+          path: |
+            dist/AnyKernel3-op13.zip
+            dist/boot-full.img
+            dist/boot.img
+            dist/kernel.release
+            dist/.config
+            dist/pins.lock
+            dist/logs/
           retention-days: 14
 
-      # The build steps above go on after a failure (continue-on-error), so the rest still builds and
-      # the logs are uploaded -- which alone marks the run green whatever failed (run 46434057203:
-      # no SoC module and no image, "success"). The run fails here if any of them failed, or if
-      # there is no AnyKernel3 zip. (A good build has no failed step: modules that do not build are
-      # dropped inside the steps.)
-      - name: Result
+      - name: Verify build result & OP15 fallback audit
+        id: verify
         if: always()
         run: |
           fail=
@@ -237,8 +242,68 @@ jobs:
               "boot image=${{ steps.bootimg.outcome }}" "AnyKernel3 zip=${{ steps.ak3.outcome }}"; do
             [ "${s#*=}" = success ] || { echo "::error::${s%%=*}: ${s#*=}"; fail=1; }
           done
-          [ -f dist/AnyKernel3-op13.zip ] || { echo "::error::no AnyKernel3-op13.zip"; fail=1; }
-          # no OnePlus driver silently from the OnePlus 15 tree unless reviewed (scripts/check_op15_fallback.sh)
+          [ -f dist/release/AnyKernel3-op13.zip ] || { echo "::error::no AnyKernel3-op13.zip"; fail=1; }
+          [ -f dist/release/boot-full.img ] || { echo "::error::no boot-full.img"; fail=1; }
           bash scripts/check_op15_fallback.sh || fail=1
-          [ -z "$fail" ] && echo "every step built; the AnyKernel3 zip is there"
+          [ -z "$fail" ] && echo "All stages built and verified cleanly!"
           [ -z "$fail" ]
+
+      - name: Publish GitHub Release
+        if: steps.verify.outcome == 'success' && env.PUBLISH_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REL=$(cat dist/kernel.release)
+          KVER=$(echo "$REL" | cut -d- -f1)
+          KSU_TAG=$(git -C src/KernelSU-LKM describe --tags 2>/dev/null || echo "main")
+          KSU_SHA=$(git -C src/KernelSU-LKM rev-parse --short HEAD)
+          KSU_VER=$((10000 + $(git -C src/KernelSU-LKM rev-list --count HEAD) + 200))
+          DATE_STR=$(date -u +%Y%m%d)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          REASON_ONE=$(printf '%s' "${TRIGGER_REASON:-push}" | head -n 1 | tr '`' "'")
+          TAG="v${KVER}-ksu${KSU_VER}-${DATE_STR}-${SHORT_SHA}"
+          TITLE="OnePlus 13 ACK ${KVER} · Google AutoFDO · O2/O3 · KernelSU ${KSU_VER} (${DATE_STR})"
+          cat > dist/release/NOTES.md <<EOF
+          ## OnePlus 13 (SM8750 / PJZ110) 云端自动构建 · \`${REL}\`
+
+          - **触发来源**: \`${REASON_ONE}\`（Commit \`${SHORT_SHA}\`，Run #${GITHUB_RUN_NUMBER}）
+          - **内核主线**: \`${REL}\`（ACK \`android17-6.18-lts\` + \`android17-6.18\` + Linux \`${KVER}\` 主线）
+          - **编译优化**: Google 官方 \`clang-r596125\` (22.0.2) + Google 官方 4.0 MB AutoFDO + O2/O3 混合编译 + 零降安全 15 项官方 GKI 加固 + 纯 \`none\` 块 I/O + \`memcomp\` direct LZ4
+          - **内置 KernelSU**: \`${KSU_TAG}\`（\`${KSU_SHA}\`，\`KSU_VERSION=${KSU_VER}\`）
+          - **验证状态**: \`k618_stage_crc\` 0 差异、\`test_ak3.sh\` 双镜像刷写测试通过、\`check_op15_fallback\` 0 未审查回退
+
+          ### 刷入说明
+          - **推荐**: 使用内核刷写器或 TWRP 刷入 \`AnyKernel3-op13.zip\`（保留原 ROM boot header 与安全补丁级别）。
+          - **Fastboot**: 临时测试 \`fastboot boot boot-full.img\`；固化刷入 \`fastboot flash boot boot-full.img\`。
+
+          ### SHA-256 校验值
+          \`\`\`text
+          $(cat dist/release/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber \
+              dist/release/AnyKernel3-op13.zip \
+              dist/release/boot-full.img \
+              dist/release/boot.img \
+              dist/release/00-stop-hmbird-loop.sh \
+              "dist/release/config-${REL}" \
+              dist/release/kernel.release \
+              dist/release/pins.lock \
+              dist/release/SHA256SUMS.txt
+            gh release edit "$TAG" --title "$TITLE" --notes-file dist/release/NOTES.md --latest
+          else
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file dist/release/NOTES.md \
+              --latest \
+              dist/release/AnyKernel3-op13.zip \
+              dist/release/boot-full.img \
+              dist/release/boot.img \
+              dist/release/00-stop-hmbird-loop.sh \
+              "dist/release/config-${REL}" \
+              dist/release/kernel.release \
+              dist/release/pins.lock \
+              dist/release/SHA256SUMS.txt
+          fi

@@ -41,6 +41,12 @@ fi
 export ZSTD_NBTHREADS=${ZSTD_NBTHREADS:-$J}
 # ccache in front of clang only (as `clang` on PATH: ccache finds the real one behind it)
 if [ "${USE_CCACHE:-1}" = 1 ] && command -v ccache > /dev/null; then
+	# Use exact compiler version string instead of file mtime so cloud runners extracting the same
+	# clang-r596125 archive at different timestamps still get 100% cache hits with zero subprocess overhead
+	if [ -z "${CCACHE_COMPILERCHECK:-}" ]; then
+		_real_clang_ver=$(clang --version 2>/dev/null | head -1 || echo "unknown")
+		export CCACHE_COMPILERCHECK="string:${_real_clang_ver}"
+	fi
 	mkdir -p "$ROOT/toolchain/ccache-bin"
 	ln -sfn "$(command -v ccache)" "$ROOT/toolchain/ccache-bin/clang"
 	PATH=$ROOT/toolchain/ccache-bin:$PATH

@@ -1,0 +1,92 @@
+name: Watch KernelSU Updates
+
+# 定时检测 tiann/KernelSU 上游 main 分支更新：
+# 一旦发现新提交，自动更新 configs/kernelsu.pin 并提交推送，随后立即派发云端编译与发布工作流。
+on:
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 即使 KernelSU 未变化也强制触发一次云端编译
+        type: boolean
+        default: false
+
+concurrency:
+  group: watch-kernelsu
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  check-ksu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: local-6.18-lts
+          fetch-depth: 1
+
+      - name: Check upstream tiann/KernelSU main
+        id: ksu
+        run: |
+          KSU_URL="https://github.com/tiann/KernelSU.git"
+          CUR_REV=$(sed -n 's/^KSU_REV=//p' configs/kernelsu.pin 2>/dev/null | tr -d '[:space:]' || true)
+          LATEST_REV=$(git ls-remote "$KSU_URL" refs/heads/main | awk '{print $1}')
+          [ -n "$LATEST_REV" ] || { echo "::error::Failed to query tiann/KernelSU main"; exit 1; }
+          echo "Current pinned KSU_REV: ${CUR_REV:-none}"
+          echo "Latest upstream KSU_REV: $LATEST_REV"
+          if [ "$LATEST_REV" = "$CUR_REV" ]; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "KernelSU is already up to date ($LATEST_REV)."
+            exit 0
+          fi
+          # Clone blobless history to compute exact tag & KernelSU Kbuild version code
+          git clone -q --filter=blob:none --no-checkout "$KSU_URL" /tmp/ksu-check
+          git -C /tmp/ksu-check fetch -q --tags --filter=blob:none origin
+          git -C /tmp/ksu-check -c advice.detachedHead=false checkout -q "$LATEST_REV"
+          LATEST_TAG=$(git -C /tmp/ksu-check describe --tags 2>/dev/null || git -C /tmp/ksu-check rev-parse --short HEAD)
+          LATEST_VER=$((10000 + $(git -C /tmp/ksu-check rev-list --count HEAD) + 200))
+          SHORT_REV=$(git -C /tmp/ksu-check rev-parse --short HEAD)
+          rm -rf /tmp/ksu-check
+          cat > configs/kernelsu.pin <<EOF
+          # Pinned tiann/KernelSU revision (automatically updated by .github/workflows/watch-kernelsu.yml)
+          KSU_REV=${LATEST_REV}
+          KSU_TAG=${LATEST_TAG}
+          KSU_VERSION=${LATEST_VER}
+          EOF
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+          echo "rev=$LATEST_REV" >> "$GITHUB_OUTPUT"
+          echo "short_rev=$SHORT_REV" >> "$GITHUB_OUTPUT"
+          echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$LATEST_VER" >> "$GITHUB_OUTPUT"
+          echo "KernelSU updated: ${CUR_REV:0:8} -> ${SHORT_REV} (${LATEST_TAG}, version ${LATEST_VER})"
+
+      - name: Commit & push updated configs/kernelsu.pin
+        if: steps.ksu.outputs.updated == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add configs/kernelsu.pin
+          git commit -m "chore(ksu): 自动更新内置 KernelSU 至 ${{ steps.ksu.outputs.tag }} (${{ steps.ksu.outputs.short_rev }})"
+          git push origin HEAD:local-6.18-lts
+
+      - name: Trigger cloud kernel build workflow
+        if: steps.ksu.outputs.updated == 'true' || inputs.force_rebuild == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REASON="KernelSU auto-update to ${{ steps.ksu.outputs.tag || 'current' }} (${{ steps.ksu.outputs.version || 'forced' }})"
+          gh workflow run build.yml \
+            --ref local-6.18-lts \
+            -f perf=true \
+            -f hardened=true \
+            -f memcomp=true \
+            -f logger=false \
+            -f publish_release=true \
+            -f trigger_reason="$REASON"
+          echo "Dispatched build.yml on local-6.18-lts: $REASON"

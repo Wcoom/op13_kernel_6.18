@@ -160,12 +160,17 @@ MSM_REV=$(pin src/msm8750 "$MSM_URL" branch:oneplus/sm8750_b_16.0.0_oneplus_13)
 fetch_sparse src/msm8750 "$MSM_URL" "$MSM_REV" &
 msm_pid=$!
 
-# KernelSU: the official one (tiann/KernelSU), built into the kernel (tools/prep_common.sh), at main's
-# latest: the manager's CI builds follow main too. Its whole history and tags (blobless): its Kbuild
-# makes the version code the manager checks from `git rev-list --count HEAD`, the name from
-# `git describe --tags`.
+# KernelSU: the official one (tiann/KernelSU), built into the kernel (tools/prep_common.sh).
+# Uses configs/kernelsu.pin when present (auto-updated by .github/workflows/watch-kernelsu.yml) for
+# reproducible cloud builds, or follows branch:main when KSU_FOLLOW_LATEST=1. Whole history/tags
+# (blobless) are kept so Kbuild computes the exact version code from `git rev-list --count HEAD`.
 KSU_URL=https://github.com/tiann/KernelSU.git
-KSU_REV=$(pin src/KernelSU-LKM "$KSU_URL" branch:main)
+KSU_HOW="branch:main"
+if [ "${KSU_FOLLOW_LATEST:-0}" != 1 ] && [ -f "$ROOT/configs/kernelsu.pin" ]; then
+	_ksu_pin_rev=$(sed -n 's/^KSU_REV=//p' "$ROOT/configs/kernelsu.pin" | tr -d '[:space:]')
+	[ -n "$_ksu_pin_rev" ] && KSU_HOW="commit:$_ksu_pin_rev"
+fi
+KSU_REV=$(pin src/KernelSU-LKM "$KSU_URL" "$KSU_HOW")
 fetch_ksu() {
 	local path=src/KernelSU-LKM
 	if [ "$(git -C "$path" rev-parse -q --verify HEAD 2> /dev/null)" = "$KSU_REV" ]; then
