@@ -13,10 +13,10 @@ REF=$ROOT/ref_8550/kernel-6.18
 # restarts and panics restart the phone as on the stock kernel (scripts/build_bootimg.sh).
 LOGGER=${OP13_LOGGER:-0}
 echo "logger: $([ "$LOGGER" = 1 ] && echo "built in (OP13_LOGGER=1)" || echo "off")"
-# nakixii/linux memcomp (0001-0015 incl. direct LZ4 fast path, ported to ACK 6.18.68 + ColorOS), on by default
+# nakixii/linux memcomp (0001-0016 incl. direct LZ4 + 64B samefill scan, ported to ACK 6.18.71 + ColorOS), on by default
 MEMCOMP=${OP13_MEMCOMP:-1}
 export OP13_MEMCOMP=$MEMCOMP
-echo "memcomp: $([ "$MEMCOMP" = 1 ] && echo "on (OP13_MEMCOMP=1, nakixii 0001-0015 direct lz4)" || echo "off")"
+echo "memcomp: $([ "$MEMCOMP" = 1 ] && echo "on (OP13_MEMCOMP=1, nakixii 0001-0016 direct lz4 + 64B scan)" || echo "off")"
 # Zero-hardening-loss performance tuning (tools/perf_tune.py, perf/; from walunt236 & JlANBA):
 # on by default (OP13_PERF=1, OP13_HARDENED=1), keeping official GKI hardening and pure none I/O.
 PERF=${OP13_PERF:-1}
@@ -1187,11 +1187,11 @@ else
 		fi
 	fi
 
-	# Standalone nakixii/linux memcomp (patches/memcomp/0001..0015) when OP13_PERF=0
+	# Standalone nakixii/linux memcomp (patches/memcomp/0001..0016) when OP13_PERF=0
 	if [ "$MEMCOMP" = 1 ] && [ -d "$ROOT/patches/memcomp" ]; then
 		MC_LAST=$(ls "$ROOT"/patches/memcomp/*.patch | sort | tail -1)
 		if [ -f "$C/mm/memcomp.c" ] && git -C "$C" apply --reverse --check "$MC_LAST" 2> /dev/null; then
-			echo "memcomp: already applied (0001-0015)"
+			echo "memcomp: already applied (0001-0016)"
 		elif [ -f "$C/mm/memcomp.c" ]; then
 			git -C "$C" apply --check "$MC_LAST" || { echo "memcomp: $(basename "$MC_LAST") does not apply"; exit 1; }
 			git -C "$C" apply "$MC_LAST"

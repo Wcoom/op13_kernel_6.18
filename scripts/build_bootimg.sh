@@ -15,7 +15,13 @@
 set -e
 . "$(dirname "$0")/env.sh"
 B=$ROOT/out/boot
-T=$B/stage
+# Stage strip/sign/cpio tree in RAM tmpfs when available (cleaned automatically on exit)
+if [ -n "${OP13_RAM_TMP:-}" ] && [ -d "$OP13_RAM_TMP" ]; then
+	T=$OP13_RAM_TMP/boot-stage
+	trap 'rm -rf "$T"' EXIT
+else
+	T=$B/stage
+fi
 ST=$ROOT/device/op13/stock
 REL=$(cat "$O/include/config/kernel.release")
 # the bring-up logger (tools/prep_common.sh): its command line and module set with OP13_LOGGER=1 only
@@ -76,14 +82,14 @@ echo "build_bootimg: logger $([ "$LOGGER" = 1 ] && echo on || echo off)"
 # that only looks testable
 [ -f "$S/Module.symvers" ] && [ "$(find "$S" -name '*.ko' | wc -l)" -ge 50 ] \
 	|| { echo "build_bootimg: the SoC modules are missing (see the SoC build): no image"; exit 1; }
-rm -rf "$B" && mkdir -p "$T/rd/lib/modules" "$T/mods/lib/modules/$REL/kernel" "$B/helpers"
+rm -rf "$B" "$T" && mkdir -p "$T/rd/lib/modules" "$T/mods/lib/modules/$REL/kernel" "$B/helpers"
 
 # the batch loader (a module) and its helper (a static program: the first-stage ramdisk has no libc)
 # (not the reference's k618_probe, which writes the log onto the rawdump partition: no image writes
 # a partition of this phone -- pstore's console holds the log)
 cp "$ROOT/modules/k618_load.c" "$B/helpers/"
 echo "obj-m += k618_load.o" > "$B/helpers/Kbuild"
-"${KMAKE[@]}" M="$B/helpers" modules > "$B/helpers/build.log" 2>&1 || { tail -20 "$B/helpers/build.log"; exit 1; }
+"${KMAKE_J[@]}" M="$B/helpers" modules > "$B/helpers/build.log" 2>&1 || { tail -20 "$B/helpers/build.log"; exit 1; }
 clang --target=aarch64-linux-gnu -O2 -nostdlib -static -ffreestanding -fno-stack-protector \
 	-fuse-ld=lld -Wl,--build-id=none -s -o "$T/rd/k618_umh" "$ROOT/modules/k618_umh.c"
 chmod 755 "$T/rd/k618_umh"
@@ -92,12 +98,18 @@ chmod 755 "$T/rd/k618_umh"
 # GKI's module protection refuses unsigned modules some of its symbols -- and the kernel's own from
 # modules_install (already stripped and signed), where no vendor module has the same name
 K=$T/mods/lib/modules/$REL/kernel
-SIGN() { "$O/scripts/sign-file" sha256 "$O/certs/signing_key.pem" "$O/certs/signing_key.x509" "$1"; }
-for f in $(find "$S" -name '*.ko') "$ROOT"/out/tpmods/*.ko "$ROOT"/out/oplusmods/*.ko "$ROOT"/out/extramods/*.ko "$ROOT"/out/vendormods/*.ko "$ROOT"/out/waltmods/*.ko "$B"/helpers/*.ko; do
-	[ -f "$f" ] || continue
-	llvm-strip --strip-debug -o "$K/$(basename "$f")" "$f"
-	SIGN "$K/$(basename "$f")"
-done
+# Parallelize llvm-strip + sign-file across all $J CPU cores in RAM staging
+{
+	find "$S" -name '*.ko' -print0
+	for d in "$ROOT/out/tpmods" "$ROOT/out/oplusmods" "$ROOT/out/extramods" "$ROOT/out/vendormods" "$ROOT/out/waltmods" "$B/helpers"; do
+		[ -d "$d" ] && find "$d" -maxdepth 1 -name '*.ko' -print0
+	done
+} | xargs -0 -r -n 1 -P "$J" bash -c '
+	O=$1; K=$2; f=$3
+	out="$K/$(basename "$f")"
+	llvm-strip --strip-debug -o "$out" "$f" && \
+	"$O/scripts/sign-file" sha256 "$O/certs/signing_key.pem" "$O/certs/signing_key.x509" "$out"
+' _ "$O" "$K"
 # Left out of the boot, with the logger (OP13_LOGGER=1) only: qcom-dload-mode (Qualcomm's crash-dump
 # switch). With it loaded, the phone's resets go through the crash-dump path and the RAM -- the ramoops log with it -- does not survive
 # them (test-15: the same forced reset kept the log of the image without our modules and lost the
@@ -240,7 +252,7 @@ relink() {	# relink <initramfs> <image>
 	"${KMAKE[@]}" olddefconfig > /dev/null
 	grep -qxF "CONFIG_CMDLINE=\"$GKI_CMDLINE $CMDLINE\"" "$O/.config" \
 		|| { echo "build_bootimg: the command line did not go into the kernel"; exit 1; }
-	"${KMAKE[@]}" "${AFDO[@]}" -j"$J" Image > "$B/relink.log" 2>&1 || { tail -30 "$B/relink.log"; exit 1; }
+	"${KMAKE_J[@]}" "${AFDO[@]}" Image > "$B/relink.log" 2>&1 || { tail -30 "$B/relink.log"; exit 1; }
 	# the exports and their CRCs must stay what the modules were built against
 	cmp -s <(awk -F'\t' '$3 == "vmlinux"' "$B/Module.symvers.before" | sort) <(sort "$O/vmlinux.symvers") \
 		|| { echo "build_bootimg: the relinked kernel's exports differ from the modules' build"; exit 1; }

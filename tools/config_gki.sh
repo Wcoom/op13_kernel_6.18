@@ -3,7 +3,8 @@
 set -e
 C=$(cd "$1" && pwd); O=$2; shift 2
 mkdir -p "$O"; O=$(cd "$O" && pwd)
-M="make -C $C O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 $*"
+J=${JOBS:-$(nproc)}
+M="make -j$J -C $C O=$O ARCH=arm64 CC=clang HOSTCC=clang HOSTCXX=clang++ LD=ld.lld LLVM=1 LLVM_IAS=1 $*"
 $M gki_defconfig > "$O/../gki-config.log" 2>&1
 # kernel-own modules the stock second stage loads that gki_defconfig lacks (as the reference;
 # STM_PROTO_BASIC left out: it needs STM, which is a vendor module here)
@@ -118,7 +119,7 @@ for iosched in MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER IOSCHED_BFQ BFQ_GROUP_IOSCHE
 	! grep -qE "^CONFIG_$iosched=[ym]" "$O/.config" || { echo "config_gki: I/O scheduler CONFIG_$iosched is still enabled"; exit 1; }
 done
 if [ "$HARDENED" = 1 ]; then
-	for h in CFI FORTIFY_SOURCE STACKPROTECTOR_STRONG UBSAN KFENCE KFENCE_DEFERRABLE KASAN_HW_TAGS HARDENED_USERCOPY BUG_ON_DATA_CORRUPTION LIST_HARDENED INIT_ON_ALLOC_DEFAULT_ON SHUFFLE_PAGE_ALLOCATOR; do
+	for h in CFI FORTIFY_SOURCE STACKPROTECTOR_STRONG SHADOW_CALL_STACK UBSAN KFENCE KFENCE_DEFERRABLE KASAN_HW_TAGS HARDENED_USERCOPY BUG_ON_DATA_CORRUPTION LIST_HARDENED SLAB_FREELIST_HARDENED SLAB_FREELIST_RANDOM INIT_ON_ALLOC_DEFAULT_ON SHUFFLE_PAGE_ALLOCATOR; do
 		grep -q "^CONFIG_$h=y" "$O/.config" || { echo "config_gki: official GKI hardening CONFIG_$h is off"; exit 1; }
 	done
 	grep -qE '^CONFIG_ANDROID_BINDER_IPC_RUST=[ym]' "$O/.config" \

@@ -249,11 +249,6 @@ EDITS = [
      "\t/* op13: version 0 and no dcvs_profile_addr, as the OnePlus 13's own KGSL sends it: version 1\n"
      "\t * announces the SM8850 layout with dcvs_profile_addr, which its GMU firmware does not have */\n"
      "\t(void)md;\n"),
-    # smcinvoke: process_piggyback_cb_data checks msg->args[0].b unconditionally even on TZ callbacks
-    # with zero BI/BO buffer arguments (~507 lines/98m). Downgrade to pr_debug.
-    ("securemsm-kernel/smcinvoke/compat/smcinvoke.c",
-     "\t\tpr_err(\"%s: invalid scenario\\n\", __func__);\n\t\treturn;\n",
-     "\t\tpr_debug(\"%s: invalid scenario\\n\", __func__);\t/* op13: scripts/tp_op13_fix.py */\n\t\treturn;\n"),
 ]
 
 

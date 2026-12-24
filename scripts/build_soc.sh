@@ -55,7 +55,7 @@ echo "build_soc: $(grep -c . "$ROOT/out/soc-forced-opts.txt") options the phone'
 ok=
 for try in $(seq 1 40); do
 	cat "$O/.config" "$S/gen/fragment.config" > "$KC/.config"
-	make -C "$C" O="$KC" ARCH=arm64 LLVM=1 LLVM_IAS=1 KCONFIG_EXT_PREFIX="$S/gen/" \
+	make -j"$J" -C "$C" O="$KC" ARCH=arm64 CC=clang HOSTCC=clang HOSTCXX=clang++ LD=ld.lld LLVM=1 LLVM_IAS=1 KCONFIG_EXT_PREFIX="$S/gen/" \
 		olddefconfig > "$ROOT/out/soc-kconfig.log" 2>&1 && { ok=1; break; }
 	# a dependency loop between the SoC Kconfig and the kernel's own: the SoC side's edge goes
 	python3 -I "$REF/k618_kconfig_fix.py" "$S/gen/Kconfig.ext" "$ROOT/out/soc-kconfig.log" \

@@ -16,10 +16,12 @@ cd "$ROOT"
 #                        out as exactly the tree it records), so these follow it, not their branches
 # path | url | how [| mirror: the same repository elsewhere, tried when url does not answer]
 REF_INPUT="ref_8550|https://github.com/JiaqiLi404/android_kernel_618_for_sm8550.git|branch:main"
+# ACK android17-6.18-lts (6.18.70) + latest android17-6.18 + Linux 6.18.71 mainline (upstream-linux-6.18.y)
+COMMON_URL="https://android.googlesource.com/kernel/common"
+COMMON_LTS_REV="8591b9b10dc02509971fa67932853ada7342e29a"
+COMMON_ACK_REV="ed4eb7cd878201429937953707f7c1aa637a8fbc"
+COMMON_MAINLINE_REV="68322516d3972657bbf338e17fd1dcad276aa2ad"
 INPUTS=(
-	# ACK android17-6.18-lts, pinned: "Merge 6.18.70 into android17-6.18-lts" (before: 6.18.68, 32ad3c73f569;
-	# 6.18.67, 3a182c7628ca; 6.18.65, c22205f6c5bc; android17-6.18 at 6.18.32, ff4a6c3bb0f4)
-	"src/common|https://android.googlesource.com/kernel/common|commit:8591b9b10dc02509971fa67932853ada7342e29a"
 	"src/soc|https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850.git|ref8550:provenance/soc-baseline.json:upstream_revision"
 	"src/mods8850|https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8850.git|ref8550:provenance/upstreams.json:qualcomm-modules"
 	"src/mods8750|https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8750.git|branch:oneplus/sm8750_b_16.0.0_oneplus_13"
@@ -205,6 +207,57 @@ fetch_nomount() {
 fetch_nomount &
 nomount_pid=$!
 
+# ACK android17-6.18-lts + latest android17-6.18 + Linux 6.18.71 mainline (upstream-linux-6.18.y)
+printf 'src/common\tcommit:android17-6.18-lts\t%s\n' "$COMMON_LTS_REV" >> "$LOCK"
+printf 'src/common\tcommit:android17-6.18\t%s\n' "$COMMON_ACK_REV" >> "$LOCK"
+printf 'src/common\tcommit:upstream-linux-6.18.y\t%s\n' "$COMMON_MAINLINE_REV" >> "$LOCK"
+fetch_common() {
+	local path=src/common
+	if git -C "$path" merge-base --is-ancestor "$COMMON_LTS_REV" HEAD 2> /dev/null \
+		&& git -C "$path" merge-base --is-ancestor "$COMMON_ACK_REV" HEAD 2> /dev/null \
+		&& git -C "$path" merge-base --is-ancestor "$COMMON_MAINLINE_REV" HEAD 2> /dev/null; then
+		echo "$path: present ($(git -C "$path" rev-parse --short HEAD), Linux $(awk '/^VERSION|^PATCHLEVEL|^SUBLEVEL/{v=v (v?".":"") $3} END{print v}' "$path/Makefile"))"
+		return
+	fi
+	rm -rf "$path"
+	mkdir -p "$path"
+	git -C "$path" init -q
+	git -C "$path" remote add origin "$COMMON_URL"
+	git -C "$path" fetch -q --no-tags --shallow-since="2026-12-15" origin \
+		"$COMMON_LTS_REV" "$COMMON_ACK_REV" "$COMMON_MAINLINE_REV"
+	git -C "$path" -c advice.detachedHead=false checkout -q "$COMMON_LTS_REV"
+	git -C "$path" -c user.name=op13-port -c user.email=op13-port@localhost merge -q --no-edit "$COMMON_ACK_REV"
+	if ! git -C "$path" -c user.name=op13-port -c user.email=op13-port@localhost merge -q --no-edit "$COMMON_MAINLINE_REV" 2> /dev/null; then
+		# Resolve the 3 x86 pKVM guard conflicts cleanly so arm64 & x86 stay intact
+		python3 -I - "$path" "$COMMON_MAINLINE_REV" <<'PY2'
+import os, sys
+root, rev = sys.argv[1], sys.argv[2]
+def fix(rel, old, new):
+	p = os.path.join(root, rel)
+	t = open(p).read()
+	assert old in t, f"fetch_common conflict anchor missing in {rel}"
+	open(p, "w").write(t.replace(old, new, 1))
+fix("arch/x86/kvm/cpuid.c",
+    f"<<<<<<< HEAD\n\t}}\n#endif\n=======\n>>>>>>> {rev}\n",
+    "#endif\n")
+fix("arch/x86/kvm/lapic.c",
+    f"<<<<<<< HEAD\n#ifndef __PKVM_HYP__\n=======\nstatic __always_inline unsigned int kvm_apic_get_lvtt_mode_mask(struct kvm_lapic *apic)\n{{\n\treturn BIT(17) |\n\t       (guest_cpu_cap_has(apic->vcpu, X86_FEATURE_TSC_DEADLINE_TIMER) ? BIT(18) : 0);\n}}\n\n>>>>>>> {rev}\n",
+    "static __always_inline unsigned int kvm_apic_get_lvtt_mode_mask(struct kvm_lapic *apic)\n{\n\treturn BIT(17) |\n\t       (guest_cpu_cap_has(apic->vcpu, X86_FEATURE_TSC_DEADLINE_TIMER) ? BIT(18) : 0);\n}\n\n#ifndef __PKVM_HYP__\n")
+fix("arch/x86/kvm/lapic.c",
+    f"<<<<<<< HEAD\n#ifdef __PKVM_HYP__\n\t/*\n\t * If the apic page is not protected by the pKVM hypervisor, then it is\n\t * owned by the host and the host will reset it, so only reset for the\n\t * protected apic here.\n\t */\n\tif (!apic->guest_apic_protected)\n\t\treturn;\n#endif\n\n#ifndef __PKVM_HYP__\n\tkvm_lapic_reset_timer(apic);\n=======\n\tkvm_lapic_reset_timer(apic, true);\n>>>>>>> {rev}\n",
+    "#ifdef __PKVM_HYP__\n\t/*\n\t * If the apic page is not protected by the pKVM hypervisor, then it is\n\t * owned by the host and the host will reset it, so only reset for the\n\t * protected apic here.\n\t */\n\tif (!apic->guest_apic_protected)\n\t\treturn;\n#endif\n\n#ifndef __PKVM_HYP__\n\tkvm_lapic_reset_timer(apic, true);\n")
+fix("arch/x86/kvm/mmu/page_track.c",
+    f"<<<<<<< HEAD\n\tif (enable_pkvm)\n\t\treturn -EOPNOTSUPP;\n\n\tmutex_lock(&kvm->slots_arch_lock);\n=======\n\tmutex_lock(&kvm->slots_lock);\n>>>>>>> {rev}\n",
+    "\tif (enable_pkvm)\n\t\treturn -EOPNOTSUPP;\n\n\tmutex_lock(&kvm->slots_lock);\n")
+PY2
+		git -C "$path" add arch/x86/kvm/cpuid.c arch/x86/kvm/lapic.c arch/x86/kvm/mmu/page_track.c
+		git -C "$path" -c user.name=op13-port -c user.email=op13-port@localhost commit -q -m "Merge Linux 6.18.71 into android17-6.18-lts + android17-6.18"
+	fi
+	echo "$path: $(git -C "$path" rev-parse --short HEAD) (Linux $(awk '/^VERSION|^PATCHLEVEL|^SUBLEVEL/{v=v (v?".":"") $3} END{print v}' "$path/Makefile"))"
+}
+fetch_common &
+common_pid=$!
+
 pids=()
 for item in "${INPUTS[@]}"; do
 	IFS='|' read -r path url how mirror <<< "$item"
@@ -212,7 +265,7 @@ for item in "${INPUTS[@]}"; do
 	fetch "$path" "$url" "$rev" "$mirror" &
 	pids+=($!)
 done
-for p in "${pids[@]}" "$msm_pid" "$ksu_pid" "$nomount_pid"; do wait "$p"; done
+for p in "${pids[@]}" "$common_pid" "$msm_pid" "$ksu_pid" "$nomount_pid"; do wait "$p"; done
 
 # the reference's 6.18 SoC integration (6.12 -> 6.18 fixes, plus kalama, which sun does not use)
 SOC=src/soc

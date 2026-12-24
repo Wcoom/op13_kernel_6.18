@@ -11,30 +11,43 @@ J=${JOBS:-$(nproc)}
 # out without an error (walunt236/op13_kernel_6.18, 2ee7f34)
 export LC_ALL=C.UTF-8
 
-# the compiler: Google's clang-r584948c (22.0.1) when scripts/get_clang.sh fetched it, else LLVM 22
-# from apt.llvm.org (what CI installs), else whatever clang is on PATH
-for CLANG_DIR in "$ROOT/toolchain/clang-r584948c/bin" /usr/lib/llvm-22/bin; do
+# the compiler: Google's ACK 6.18 clang-r596125 (22.0.2) when scripts/get_clang.sh fetched it,
+# else clang-r584948c (22.0.1), else LLVM 22 from apt.llvm.org, else whatever clang is on PATH
+for CLANG_DIR in "$ROOT/toolchain/clang-r596125/bin" "$ROOT/toolchain/clang-r584948c/bin" /usr/lib/llvm-22/bin; do
 	[ -x "$CLANG_DIR/clang" ] && { PATH=$CLANG_DIR:$PATH; break; }
 done
 # local host tools (bindgen 0.72.1) and Rust 1.91.1 (matches ACK 6.18 RUSTC_VERSION without changing host default)
 [ -d "$ROOT/toolchain/host-tools/bin" ] && PATH=$ROOT/toolchain/host-tools/bin:$PATH
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-1.91.1}
 if [ -z "${LIBCLANG_PATH:-}" ]; then
-	for LDIR in /usr/lib/llvm-22/lib "$ROOT/toolchain/clang-r584948c/lib"; do
+	for LDIR in "$ROOT/toolchain/clang-r596125/lib" /usr/lib/llvm-22/lib "$ROOT/toolchain/clang-r584948c/lib"; do
 		if ls "$LDIR"/libclang*.so* > /dev/null 2>&1; then
 			export LIBCLANG_PATH=$LDIR
 			break
 		fi
 	done
 fi
+# RAM-backed tmpfs for compiler/linker/ccache/staging temp files (auto-enabled when /dev/shm has >= 2 GiB free)
+if [ "${OP13_USE_RAM_TMP:-1}" = 1 ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
+	shm_avail_kb=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2{print $4}')
+	if [ -n "$shm_avail_kb" ] && [ "$shm_avail_kb" -ge 2097152 ]; then
+		export OP13_RAM_TMP=${OP13_RAM_TMP:-/dev/shm/op13-kbuild-tmp}
+		mkdir -p "$OP13_RAM_TMP/tmp" "$OP13_RAM_TMP/ccache"
+		export TMPDIR="$OP13_RAM_TMP/tmp"
+		export CCACHE_TEMPDIR="$OP13_RAM_TMP/ccache"
+	fi
+fi
+# Multi-threaded zstd compression (initramfs, etc.) using all CPU cores
+export ZSTD_NBTHREADS=${ZSTD_NBTHREADS:-$J}
 # ccache in front of clang only (as `clang` on PATH: ccache finds the real one behind it)
 if [ "${USE_CCACHE:-1}" = 1 ] && command -v ccache > /dev/null; then
 	mkdir -p "$ROOT/toolchain/ccache-bin"
 	ln -sfn "$(command -v ccache)" "$ROOT/toolchain/ccache-bin/clang"
 	PATH=$ROOT/toolchain/ccache-bin:$PATH
 	export CCACHE_DIR=${CCACHE_DIR:-$ROOT/.ccache}
-	export CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-9G}
+	export CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-12G}
 	export CCACHE_COMPRESS=${CCACHE_COMPRESS:-true}
+	export CCACHE_COMPRESSLEVEL=${CCACHE_COMPRESSLEVEL:-1}
 	export CCACHE_BASEDIR=$ROOT CCACHE_NOHASHDIR=1 CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime
 fi
 export PATH
@@ -42,10 +55,11 @@ export KBUILD_BUILD_HOST=build-host KBUILD_BUILD_USER=build-user KBUILD_BUILD_VE
 # Real English UTC build timestamp so Android Settings parses /proc/version (JlANBA af29b03 / 0812bea)
 export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-$(LC_ALL=C date -u)}"
 # local host sysroot (e.g. libdw-dev headers/libs for gendwarfksyms without requiring host sudo apt)
-HOST_MAKE_EXTRA=()
+HOST_CFLAGS_VAL="-pipe"
+HOST_MAKE_EXTRA=("HOSTCFLAGS=$HOST_CFLAGS_VAL")
 if [ -f "$ROOT/toolchain/host-sysroot/usr/include/elfutils/libdw.h" ]; then
 	HOST_MAKE_EXTRA=(
-		"HOSTCFLAGS=-I$ROOT/toolchain/host-sysroot/usr/include"
+		"HOSTCFLAGS=$HOST_CFLAGS_VAL -I$ROOT/toolchain/host-sysroot/usr/include"
 		"HOSTLDFLAGS=-L$ROOT/toolchain/host-sysroot/usr/lib/x86_64-linux-gnu"
 	)
 fi
@@ -53,11 +67,22 @@ fi
 # KCPPFLAGS: what Android's own builds give every compile, the kernel and each vendor module
 # (Kleaf's COMMON_KCFLAGS; the SoC repo's build.config.common): vendor code chooses its Android
 # paths by it -- qcacld's IOMMU setup, cnss, ... (KCPPFLAGS, not KCFLAGS: scripts set KCFLAGS)
-KMAKE=(make -C "$C" O="$O" ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION= KCPPFLAGS=-D__ANDROID_COMMON_KERNEL__ "${HOST_MAKE_EXTRA[@]}")
-# the performance tuning's AutoFDO profile (perf/kernel.afdo, OP13_PERF=1; tools/perf_tune.py):
-# enabled by default alongside full official GKI hardening (OP13_HARDENED=1).
+# Explicit Clang/LLVM toolchain propagation through make (KMAKE_J adds -j$J for all non-jobserver builds)
+KMAKE=(make -C "$C" O="$O" ARCH=arm64
+	CC=clang HOSTCC=clang HOSTCXX=clang++ LD=ld.lld
+	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump
+	READELF=llvm-readelf STRIP=llvm-strip
+	LLVM=1 LLVM_IAS=1 LOCALVERSION=
+	KCPPFLAGS=-D__ANDROID_COMMON_KERNEL__ "${HOST_MAKE_EXTRA[@]}")
+KMAKE_J=("${KMAKE[@]}" -j"$J")
+# Google's official ACK android17-6.18 AutoFDO profile (src/common/gki/aarch64/afdo/kernel.afdo, 4.0 MB):
+# enabled by default alongside full official GKI hardening (OP13_HARDENED=1) and O2/O3 hybrid tuning.
 AFDO=()
-if [ "${OP13_PERF:-1}" = 1 ]; then AFDO=(CLANG_AUTOFDO_PROFILE="$ROOT/perf/kernel.afdo"); fi
+AFDO_PROFILE=
+if [ "${OP13_PERF:-1}" = 1 ]; then
+	AFDO_PROFILE=${OP13_AFDO_PROFILE:-$C/gki/aarch64/afdo/kernel.afdo}
+	AFDO=(CLANG_AUTOFDO_PROFILE="$AFDO_PROFILE")
+fi
 
 # soc_autoconf OUT: the vendor configuration as code built outside the SoC tree must see it -- the SoC
 # build's evaluated options (src/soc/gen/autoconf_vendor.h; the kernel's own autoconf.h has none of

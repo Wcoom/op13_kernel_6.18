@@ -136,27 +136,37 @@ def codegen():
         "arch/arm64/mm": ["fault", "contpte"],
         "net/ipv4/netfilter": ["ip_tables"],
     }
-    whole = {"lib/zstd": f"{O3} {polly}", "lib": O3, "lib/crc": f"{O3} {polly}",
+    # lib/zstd keeps -O3 -mno-global-merge without Polly: Google's official kernel.afdo heavily inlines
+    # huf_decompress.c, hitting an ISL assertion in clang-r596125's Polly pass. lib/crc & lib/crypto keep Polly.
+    whole = {"lib/zstd": O3, "lib": O3, "lib/crc": f"{O3} {polly}",
              "lib/crypto": f"{O3} {polly}", "crypto": O3}
     mark = "# op13 perf: -O3 (tools/perf_tune.py)\n"
     for d in sorted(set(o3) | set(whole)):
         rel = f"{d}/Makefile"
-        if mark in read(rel):
-            continue
         for o in o3.get(d, []):
             path(f"{d}/{o}.c")
         lines = [f"CFLAGS_{o}.o += {O3}" for o in o3.get(d, [])]
         if d in whole:
             lines.append(f"ccflags-y += {whole[d].strip()}")
+        block_out = mark + "\n".join(lines) + "\n"
         t = read(rel)
-        write(rel, t + ("" if t.endswith("\n") else "\n") + mark + "\n".join(lines) + "\n")
+        if mark in t:
+            idx = t.index(mark)
+            rest = t[idx + len(mark):]
+            next_m = re.search(r"^# op13 perf: ", rest, re.M)
+            end = idx + len(mark) + next_m.start() if next_m else len(t)
+            if t[idx:end] == block_out:
+                continue
+            write(rel, t[:idx] + block_out + t[end:])
+        else:
+            write(rel, t + ("" if t.endswith("\n") else "\n") + block_out)
     # lib/lz4 has its own -O3
     edit("lib/lz4/Makefile", "ccflags-y += -O3\n", f"ccflags-y += {O3}\n")
 
-    # 17 hot vendor modules at -O3 (Makefile.lib's c_flags, by module name)
+    # 18 hot vendor modules at -O3 (Makefile.lib's c_flags, by module name; all other modules stay -O2)
     hot = ("sched_walt msm_kgsl msm_drm ipam oplus_bsp_hybridswap_zram qca_cld3_peach_v2 rmnet_core "
            "rmnet_perf rmnet_shs rmnet_offload gsim ipanetm oplus_bsp_synaptics_tcm2 oplus_locking_strategy "
-           "oplus_binder_strategy sched_penalty qrtr")
+           "oplus_binder_strategy sched_penalty qrtr oplus_bsp_sched_ext")
     edit("scripts/Makefile.lib", "\t\t $(basename_flags) $(modname_flags)\n",
          "\t\t $(basename_flags) $(modname_flags)\n# op13 perf: hot vendor modules at -O3 (tools/perf_tune.py)\n"
          f"OP13_HOT_MODS := {hot}\n"
@@ -181,8 +191,8 @@ def codegen():
 
 
 def autofdo():
-    # AutoFDO (perf/kernel.afdo, scripts/build_gki.sh): no machine-function splitting -- LLVM 22 jumps
-    # into the split-off cold parts without a BTI landing pad
+    # AutoFDO (Google official gki/aarch64/afdo/kernel.afdo, scripts/env.sh & build_gki.sh):
+    # no machine-function splitting -- LLVM 22 jumps into the split-off cold parts without a BTI landing pad
     for old in ("  CFLAGS_AUTOFDO_CLANG += -fsplit-machine-functions\n",
                 "  RUSTFLAGS_AUTOFDO_CLANG += -Cllvm-args=-split-machine-functions\n",
                 "  KBUILD_LDFLAGS += $(call ld-option,-plugin-opt=-function-splitting=all,-plugin-opt=-split-machine-functions)\n"):
