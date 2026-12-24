@@ -103,6 +103,44 @@ EDITS = [
      "\tret = ops->unmap_pages(ops, iova, pgsize, pgcount, gather);\n"
      "\tif (ret && gather)\t/* op13: so iommu_iotlb_sync() flushes (scripts/soc_fix.py) */\n"
      "\t\tiommu_iotlb_gather_add_range(gather, iova, ret);\n\tif (ret)\n"),
+    # ColorOS 17.0.2.300's dtbo shrinks the modem's memory and disables its second DSM partition
+    # (dsm_partition_2_region@89300000, the last of modem_pas' memory-regions). A disabled
+    # reserved-memory node is not reserved, so its 10.5 MB go to the page allocator; this driver still
+    # handed it to the modem (qcom_scm_assign_mem) when the modem started, about 9.5 s in, and the next
+    # kernel or GPU access to those pages took a synchronous external abort. Disabled memory-region
+    # nodes are skipped, and what was never assigned (size 0) is not taken back on stop
+    # (JlANBA/op13_kernel_6.18 dee6b61, his analysis and fix)
+    ("drivers/remoteproc/qcom_q6v5_pas.c",
+     "\t\tif (!node) {\n"
+     "\t\t\tdev_err(adsp->dev, \"missing shareable memory-region %d\\n\", offset);\n"
+     "\t\t\treturn -EINVAL;\n"
+     "\t\t}\n\n"
+     "\t\tret = of_address_to_resource(node, 0, &r);\n",
+     "\t\tif (!node) {\n"
+     "\t\t\tdev_err(adsp->dev, \"missing shareable memory-region %d\\n\", offset);\n"
+     "\t\t\treturn -EINVAL;\n"
+     "\t\t}\n\n"
+     "\t\tif (!of_device_is_available(node)) {\n"
+     "\t\t\tof_node_put(node);\n"
+     "\t\t\tcontinue;\n"
+     "\t\t}\n\n"
+     "\t\tret = of_address_to_resource(node, 0, &r);\n"),
+    ("drivers/remoteproc/qcom_q6v5_pas.c",
+     "\tfor (offset = 0; offset < adsp->region_assign_count; ++offset) {\n"
+     "\t\tperm.vmid = QCOM_SCM_VMID_HLOS;\n",
+     "\tfor (offset = 0; offset < adsp->region_assign_count; ++offset) {\n"
+     "\t\tif (!adsp->region_assign_size[offset])\n"
+     "\t\t\tcontinue;\n"
+     "\t\tperm.vmid = QCOM_SCM_VMID_HLOS;\n"),
+    # 6.18 keeps a power domain that was on at boot powered until its provider's sync_state()
+    # (genpd's stay_on). genpd puts its own sync_state() in only where the provider's driver has none;
+    # Qualcomm's clock controllers (gpucc, videocc, ...) all have one (qcom_cc_sync_state()), so
+    # nothing ever cleared it: a GDSC the bootloader left on was never powered off at run time again.
+    # As on 6.6: off when its last user is
+    ("drivers/clk/qcom/gdsc.c",
+     "\tif (sc->flags & ALWAYS_ON)\n\t\tsc->pd.flags |= GENPD_FLAG_ALWAYS_ON;\n",
+     "\tsc->pd.flags |= GENPD_FLAG_NO_STAY_ON;\t/* op13: 6.18's stay_on */\n"
+     "\tif (sc->flags & ALWAYS_ON)\n\t\tsc->pd.flags |= GENPD_FLAG_ALWAYS_ON;\n"),
     # 6.18's blk-crypto calls the standard key type RAW
     ("drivers/mmc/host/cqhci-crypto.c", "profile->key_types_supported = BLK_CRYPTO_KEY_TYPE_STANDARD;",
      "profile->key_types_supported = BLK_CRYPTO_KEY_TYPE_RAW;"),

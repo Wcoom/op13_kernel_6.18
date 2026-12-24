@@ -532,6 +532,60 @@ EDITS = [
     # the file instead, which lands in v2.
     ("oplus_hal_adsp.c", "#include <../voocphy/oplus_adsp_voocphy.h>", '#include "../voocphy/oplus_adsp_voocphy.h"'),
     ("oplus_hal_sm8450.c", "#include <../voocphy/oplus_adsp_voocphy.h>", '#include "../voocphy/oplus_adsp_voocphy.h"'),
+    # charger v2: the ADSP reports the charger type in 6.6's enum power_supply_usb_type numbering, and
+    # 6.18 put PD_SPR_AVS (9) and PD_PPS_SPR_AVS (10) before APPLE_BRICK_ID (9 -> 11). A 100 W
+    # SUPERVOOC brick on a non-OnePlus cable comes as 9: read as PD_SPR_AVS, no case took it, so it
+    # was a 500 mA SDP and SUPERVOOC never started. The reply is renumbered where it arrives, for
+    # every reader of the type after it (the type switches, the VOOC start, the USB supply's usb_type)
+    ("v2/charger_ic/oplus_hal_adsp.c",
+     "#define MODEL_DEBUG_BOARD\t\"Debug_Board\"\nstatic void handle_message(struct battery_chg_dev *bcdev, void *data,\n",
+     "#define MODEL_DEBUG_BOARD\t\"Debug_Board\"\n"
+     "/* op13: the ADSP's charger type (6.6's numbering: 9 was APPLE_BRICK_ID) in 6.18's (scripts/oplus_fix.py) */\n"
+     "#define OP13_FW_USB_TYPE_APPLE_BRICK_ID\t9\n"
+     "static inline u32 op13_fw_usb_type(u32 v)\n"
+     "{\n"
+     "\treturn v == OP13_FW_USB_TYPE_APPLE_BRICK_ID ? POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID : v;\n"
+     "}\n\n"
+     "static void handle_message(struct battery_chg_dev *bcdev, void *data,\n"),
+    ("v2/charger_ic/oplus_hal_adsp.c",
+     "\tcase BC_USB_STATUS_GET:\n\t\tpst = &bcdev->psy_list[PSY_TYPE_USB];\n"
+     "\t\tif (validate_message(bcdev, resp_msg, len) &&\n\t\t    resp_msg->property_id < pst->prop_count) {\n"
+     "\t\t\tpst->prop[resp_msg->property_id] = resp_msg->value;\n",
+     "\tcase BC_USB_STATUS_GET:\n\t\tpst = &bcdev->psy_list[PSY_TYPE_USB];\n"
+     "\t\tif (validate_message(bcdev, resp_msg, len) &&\n\t\t    resp_msg->property_id < pst->prop_count) {\n"
+     "\t\t\tpst->prop[resp_msg->property_id] = resp_msg->property_id == USB_ADAP_TYPE ?\n"
+     "\t\t\t\top13_fw_usb_type(resp_msg->value) : resp_msg->value;\t/* op13 */\n"),
+    ("v2/charger_ic/oplus_hal_adsp.c",
+     "\tcase OPLUS_OPCODE_GET_REQ:\n\t\tpst = &bcdev->oplus_psy;\n"
+     "\t\tif (validate_message(bcdev, resp_msg, len) &&\n\t\t    resp_msg->property_id < pst->prop_count) {\n"
+     "\t\t\tpst->prop[resp_msg->property_id] = resp_msg->value;\n",
+     "\tcase OPLUS_OPCODE_GET_REQ:\n\t\tpst = &bcdev->oplus_psy;\n"
+     "\t\tif (validate_message(bcdev, resp_msg, len) &&\n\t\t    resp_msg->property_id < pst->prop_count) {\n"
+     "\t\t\tpst->prop[resp_msg->property_id] = resp_msg->property_id == OPLUS_USB_TYPE ?\n"
+     "\t\t\t\top13_fw_usb_type(resp_msg->value) : resp_msg->value;\t/* op13 */\n"),
+    # qcacld (Wi-Fi): 6.7 dropped wireless_dev's mtx, and the 6.7+ hdd_wiphy_lock() took only the wiphy:
+    # the SoftAP's channel-switch and CSA paths (wlan_hdd_hostapd.c) call hdd_wiphy_lock(NULL, wdev),
+    # so wiphy_lock(NULL): a NULL mutex_lock, a panic when the hotspot changes channel. They lock the
+    # wdev's wiphy instead (from JlANBA/op13_kernel_6.18 dee6b61)
+    ("hdd/inc/wlan_hdd_main.h",
+     "#else\nstatic inline void hdd_wiphy_lock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
+     "{\n\twiphy_lock(wiphy);\n}\n\n"
+     "static inline void hdd_wiphy_unlock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
+     "{\n\twiphy_unlock(wiphy);\n}\n#endif",
+     "#else\nstatic inline void hdd_wiphy_lock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
+     "{\n\tif (!wiphy && dev_ptr)\t/* op13: the wdev's wiphy, 6.7+ (scripts/oplus_fix.py) */\n"
+     "\t\twiphy = dev_ptr->wiphy;\n\tif (wiphy)\n\t\twiphy_lock(wiphy);\n}\n\n"
+     "static inline void hdd_wiphy_unlock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
+     "{\n\tif (!wiphy && dev_ptr)\n\t\twiphy = dev_ptr->wiphy;\n\tif (wiphy)\n\t\twiphy_unlock(wiphy);\n}\n#endif"),
+    # IPA (GSI): a channel that has not started by GSI_START_CMD_TIMEOUT_MS hit GSI_ASSERT(), which is
+    # BUG(): a panic, with gsi_ctx->mlock still held. Every caller (ipa_dp.c and the rest) handles an
+    # error from gsi_start_channel(), so the lock is let go and the error returned (walunt236 ce4522d,
+    # JlANBA/op13_kernel_6.18 6d4a847)
+    ("gsi/gsi.c",
+     "\t\tgsi_dump_ch_info(chan_hdl);\n\t\tGSI_ASSERT();\n\t}\n\n\tGSIDBG(\"GSI Channel=%lu Start success\\n\", chan_hdl);\n",
+     "\t\tgsi_dump_ch_info(chan_hdl);\n"
+     "\t\tmutex_unlock(&gsi_ctx->mlock);\t/* op13: an error, not BUG() (scripts/oplus_fix.py) */\n"
+     "\t\treturn -GSI_STATUS_ERROR;\n\t}\n\n\tGSIDBG(\"GSI Channel=%lu Start success\\n\", chan_hdl);\n"),
     ("oplus_adsp_voocphy.c", "#include <../charger_ic/oplus_hal_sm8450.h>", '#include "../charger_ic/oplus_hal_sm8450.h"'),
     ("oplus_adsp_voocphy.c", "#include <../charger_ic/oplus_hal_adsp.h>", '#include "../charger_ic/oplus_hal_adsp.h"'),
     ("oplus_chglib.c", "#include <../voocphy/oplus_voocphy.h>", '#include "../oplus_voocphy.h"'),
@@ -927,38 +981,6 @@ EDITS = [
     ("ipa_v3/rmnet_ipa.c",
      "#define MAX_NUM_OF_MUX_CHANNEL  15 /* max mux channels */\n",
      "#define MAX_NUM_OF_MUX_CHANNEL  32 /* op13: ColorOS 17 uses rmnet_data0..16 + r_rmnet_data0..3 (scripts/oplus_fix.py) */\n"),
-    # OP13's 6.6 qcacld-3.0 has a broken >= 6.7.0 stub for hdd_wiphy_lock/unlock: it blindly calls
-    # wiphy_lock(wiphy) ignoring dev_ptr. SoftAP/hostapd (hdd_chan_change_notify_update /
-    # hdd_chan_change_started_notify) calls hdd_wiphy_lock(NULL, dev->ieee80211_ptr), which on 6.18
-    # dereferences NULL wiphy->mtx inside mutex_lock(0x0) and panics when enabling Wi-Fi hotspot.
-    ("qcacld-3.0/core/hdd/inc/wlan_hdd_main.h",
-     "#else\n"
-     "static inline void hdd_wiphy_lock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
-     "{\n"
-     "\twiphy_lock(wiphy);\n"
-     "}\n\n"
-     "static inline void hdd_wiphy_unlock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
-     "{\n"
-     "\twiphy_unlock(wiphy);\n"
-     "}\n"
-     "#endif\n",
-     "#else\n"
-     "/* op13: 6.7+ callers pass (NULL, dev->ieee80211_ptr); fall back to dev_ptr->wiphy (scripts/oplus_fix.py) */\n"
-     "static inline void hdd_wiphy_lock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
-     "{\n"
-     "\tif (wiphy)\n"
-     "\t\twiphy_lock(wiphy);\n"
-     "\telse if (dev_ptr && dev_ptr->wiphy)\n"
-     "\t\twiphy_lock(dev_ptr->wiphy);\n"
-     "}\n\n"
-     "static inline void hdd_wiphy_unlock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)\n"
-     "{\n"
-     "\tif (wiphy)\n"
-     "\t\twiphy_unlock(wiphy);\n"
-     "\telse if (dev_ptr && dev_ptr->wiphy)\n"
-     "\t\twiphy_unlock(dev_ptr->wiphy);\n"
-     "}\n"
-     "#endif\n"),
     # datarmnet-ext, the OnePlus 13's own copy (obfuscated; the reference's rules in k618_tp_fix.py
     # only match the OnePlus 15's plain source): rmnet_shs and rmnet_perf failed to build and the
     # OnePlus 15's were shipped instead (every build up to test-78) -- an rmnet_shs whose /proc/shs has
