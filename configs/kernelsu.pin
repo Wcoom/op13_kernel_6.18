@@ -1,4 +1,4 @@
 # Pinned tiann/KernelSU revision (automatically updated by .github/workflows/watch-kernelsu.yml)
-KSU_REV=a142d89611cdc1accbb633da050fee30673f4a2b
-KSU_TAG=v3.3.2-10-ga142d896
-KSU_VERSION=32777
+KSU_REV=28e7f5edcb1cf5b8384b6b6fcb6f8ab9792591ca
+KSU_TAG=v3.3.2-11-g28e7f5ed
+KSU_VERSION=12978
