@@ -38,7 +38,7 @@ for repo in mods8750 msm8750 hmbird; do
         exit 1
     }
 done
-for patch in memcomp-swap fq-guard autofdo ptshare hans sched; do
+for patch in memcomp-swap fq-guard autoswap autofdo ptshare hans sched; do
     git -C "$C" apply --reverse --check "$ROOT/scripts/ack-7311-op13-$patch.patch" || {
         echo "build_release_7311: check the prepared GKI tree ($patch)" >&2
         exit 1
@@ -58,7 +58,7 @@ sha256sum "$profile" > "$O/autofdo.sha256"
 GKI_MAKE=("${KMAKE[@]}" "CLANG_AUTOFDO_PROFILE=$profile")
 
 check_release_config() {
-    for opt in SWAP MEMCOMP CRYPTO_ZSTD ZSMALLOC \
+    for opt in SWAP OP13_AUTOSWAP MEMCOMP CRYPTO_ZSTD ZSMALLOC \
                TCP_CONG_BBR DEFAULT_BBR NET_SCH_FQ NET_SCH_DEFAULT DEFAULT_FQ NET_SCH_FQ_GUARD \
                PTSHARE PER_VMA_LOCK SPLIT_PTE_PTLOCKS AUTOFDO_CLANG SCHED_BORE \
                SCHED_CLASS_EXT ANDROID_BINDER_IPC_RUST ANDROID_VENDOR_HOOKS \
@@ -97,7 +97,7 @@ GKI_CMDLINE=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$C/arch/arm64/configs/g
 "$C/scripts/config" --file "$O/.config" \
     --set-str LOCALVERSION "-bushi.love" \
     -d LOCALVERSION_AUTO \
-    -e SWAP -d ZRAM -d ZSWAP \
+    -e SWAP -e OP13_AUTOSWAP -d ZRAM -d ZSWAP \
     -e MEMCOMP --set-str MEMCOMP_DEFAULT_COMPRESSOR zstd -d MEMCOMP_DEBUG_STATS \
     -e ZSMALLOC --set-val ZSMALLOC_CHAIN_SIZE 16 -d ZSMALLOC_STAT \
     -e CRYPTO_LZ4 -e CRYPTO_LZ4HC -e CRYPTO_ZSTD \

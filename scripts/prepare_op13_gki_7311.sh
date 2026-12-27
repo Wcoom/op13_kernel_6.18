@@ -38,6 +38,7 @@ PATCHES=(
     ack-7311-op13-ptshare.patch
     ack-7311-op13-hans.patch
     ack-7311-op13-sched.patch
+    ack-7311-op13-autoswap.patch
 )
 if [[ ${WITH_KSU:-1} == 1 ]]; then
     PATCHES+=(ack-7311-op13-ksu.patch)

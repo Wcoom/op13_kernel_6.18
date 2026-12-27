@@ -1,0 +1,928 @@
+index fce919aa9..999ea0e1b 100644
+--- a/drivers/block/loop.c
++++ b/drivers/block/loop.c
+@@ -35,6 +35,7 @@
+ #include <linux/uaccess.h>
+ #include <linux/blk-mq.h>
+ #include <linux/spinlock.h>
++#include <linux/op13_autoswap.h>
+ #include <uapi/linux/loop.h>
+ 
+ /* Possible states of device */
+@@ -1008,20 +1009,16 @@ static void loop_update_limits(struct loop_device *lo, struct queue_limits *lim,
+ 		lim->discard_granularity = 0;
+ }
+ 
+-static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+-			  struct block_device *bdev,
+-			  const struct loop_config *config)
++static int loop_configure_file(struct loop_device *lo, blk_mode_t mode,
++			       struct block_device *bdev, struct file *file,
++			       const struct loop_config *config)
+ {
+-	struct file *file = fget(config->fd);
+ 	struct queue_limits lim;
+ 	int error;
+ 	loff_t size;
+ 	bool partscan;
+ 	bool is_loop;
+ 
+-	if (!file)
+-		return -EBADF;
+-
+ 	error = loop_check_backing_file(file);
+ 	if (error) {
+ 		fput(file);
+@@ -1038,7 +1035,7 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+ 	 * here to avoid changing device under exclusive owner.
+ 	 */
+ 	if (!(mode & BLK_OPEN_EXCL)) {
+-		error = bd_prepare_to_claim(bdev, loop_configure, NULL);
++		error = bd_prepare_to_claim(bdev, loop_configure_file, NULL);
+ 		if (error)
+ 			goto out_putf;
+ 	}
+@@ -1126,7 +1123,7 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+ 		loop_reread_partitions(lo);
+ 
+ 	if (!(mode & BLK_OPEN_EXCL))
+-		bd_abort_claiming(bdev, loop_configure);
++		bd_abort_claiming(bdev, loop_configure_file);
+ 
+ 	return 0;
+ 
+@@ -1134,7 +1131,7 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+ 	loop_global_unlock(lo, is_loop);
+ out_bdev:
+ 	if (!(mode & BLK_OPEN_EXCL))
+-		bd_abort_claiming(bdev, loop_configure);
++		bd_abort_claiming(bdev, loop_configure_file);
+ out_putf:
+ 	fput(file);
+ 	/* This is safe: open() is still holding a reference. */
+@@ -1142,6 +1139,18 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+ 	return error;
+ }
+ 
++static int loop_configure(struct loop_device *lo, blk_mode_t mode,
++			  struct block_device *bdev,
++			  const struct loop_config *config)
++{
++	struct file *file = fget(config->fd);
++
++	if (!file)
++		return -EBADF;
++
++	return loop_configure_file(lo, mode, bdev, file, config);
++}
++
+ static void __loop_clr_fd(struct loop_device *lo)
+ {
+ 	struct queue_limits lim;
+@@ -2243,6 +2252,83 @@ static int loop_control_get_free(int idx)
+ 	return id;
+ }
+ 
++#ifdef CONFIG_OP13_AUTOSWAP
++int op13_loop_bind_file_kernel(struct file *backing_file, __u32 block_size,
++			       __u32 lo_flags, bool *dio_active)
++{
++	const blk_mode_t mode = BLK_OPEN_READ | BLK_OPEN_WRITE | BLK_OPEN_EXCL;
++	struct loop_config cfg;
++	int attempt;
++
++	if (!backing_file)
++		return -EBADF;
++
++	memset(&cfg, 0, sizeof(cfg));
++	cfg.fd = -1;
++	cfg.block_size = block_size;
++	cfg.info.lo_flags = lo_flags;
++
++	for (attempt = 0; attempt < 4; attempt++) {
++		struct file *bdev_file;
++		struct block_device *bdev;
++		struct loop_device *lo;
++		int idx, err;
++
++		idx = (attempt == 0) ? loop_control_get_free(-1) : loop_add(-1);
++		if (idx < 0)
++			return idx;
++
++		bdev_file = bdev_file_open_by_dev(MKDEV(LOOP_MAJOR,
++							idx << part_shift),
++						  mode,
++						  &op13_loop_bind_file_kernel,
++						  NULL);
++		if (IS_ERR(bdev_file)) {
++			err = PTR_ERR(bdev_file);
++			if (err == -EBUSY)
++				continue;
++			return err;
++		}
++
++		bdev = file_bdev(bdev_file);
++		lo = bdev->bd_disk->private_data;
++		err = loop_configure_file(lo, mode, bdev,
++					  get_file(backing_file), &cfg);
++		if (!err && dio_active)
++			*dio_active = !!(READ_ONCE(lo->lo_flags) &
++					 LO_FLAGS_DIRECT_IO);
++		bdev_yield_claim(bdev_file);
++		__fput_sync(bdev_file);
++
++		if (err == -EBUSY)
++			continue;
++		return err ? err : idx;
++	}
++
++	return -EBUSY;
++}
++
++int op13_loop_unbind_kernel(int idx)
++{
++	struct file *bdev_file;
++	struct loop_device *lo;
++	int err;
++
++	if (idx < 0)
++		return -EINVAL;
++
++	bdev_file = bdev_file_open_by_dev(MKDEV(LOOP_MAJOR, idx << part_shift),
++					  BLK_OPEN_READ, NULL, NULL);
++	if (IS_ERR(bdev_file))
++		return PTR_ERR(bdev_file);
++
++	lo = file_bdev(bdev_file)->bd_disk->private_data;
++	err = loop_clr_fd(lo);
++	__fput_sync(bdev_file);
++	return err;
++}
++#endif
++
+ static long loop_control_ioctl(struct file *file, unsigned int cmd,
+ 			       unsigned long parm)
+ {
+diff --git a/fs/f2fs/file.c b/fs/f2fs/file.c
+index aaec10da8..43f171b92 100644
+--- a/fs/f2fs/file.c
++++ b/fs/f2fs/file.c
+@@ -25,6 +25,7 @@
+ #include <linux/fileattr.h>
+ #include <linux/fadvise.h>
+ #include <linux/iomap.h>
++#include <linux/op13_autoswap.h>
+ 
+ #include "f2fs.h"
+ #include "node.h"
+@@ -3645,16 +3646,12 @@ int f2fs_pin_file_control(struct inode *inode, bool inc)
+ 	return 0;
+ }
+ 
+-static int f2fs_ioc_set_pin_file(struct file *filp, unsigned long arg)
++static int __f2fs_ioc_set_pin_file(struct file *filp, __u32 pin)
+ {
+ 	struct inode *inode = file_inode(filp);
+ 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
+-	__u32 pin;
+ 	int ret = 0;
+ 
+-	if (get_user(pin, (__u32 __user *)arg))
+-		return -EFAULT;
+-
+ 	if (!S_ISREG(inode->i_mode))
+ 		return -EINVAL;
+ 
+@@ -3719,6 +3716,23 @@ static int f2fs_ioc_set_pin_file(struct file *filp, unsigned long arg)
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_OP13_AUTOSWAP
++int op13_f2fs_set_pin_file_kernel(struct file *filp, __u32 pin)
++{
++	return __f2fs_ioc_set_pin_file(filp, pin);
++}
++#endif
++
++static int f2fs_ioc_set_pin_file(struct file *filp, unsigned long arg)
++{
++	__u32 pin;
++
++	if (get_user(pin, (__u32 __user *)arg))
++		return -EFAULT;
++
++	return __f2fs_ioc_set_pin_file(filp, pin);
++}
++
+ static int f2fs_ioc_get_pin_file(struct file *filp, unsigned long arg)
+ {
+ 	struct inode *inode = file_inode(filp);
+diff --git a/include/linux/op13_autoswap.h b/include/linux/op13_autoswap.h
+new file mode 100644
+index 000000000..ba006951f
+--- /dev/null
++++ b/include/linux/op13_autoswap.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_OP13_AUTOSWAP_H
++#define _LINUX_OP13_AUTOSWAP_H
++
++#include <linux/types.h>
++
++struct cred;
++struct file;
++
++#ifdef CONFIG_KSU
++extern struct cred *ksu_cred;
++#endif
++
++int op13_swapon_kernel(const char *specialfile, int swap_flags);
++int op13_f2fs_set_pin_file_kernel(struct file *filp, __u32 pin);
++int op13_loop_bind_file_kernel(struct file *backing_file, __u32 block_size,
++			       __u32 lo_flags, bool *dio_active);
++int op13_loop_unbind_kernel(int idx);
++
++#endif /* _LINUX_OP13_AUTOSWAP_H */
+diff --git a/mm/Kconfig b/mm/Kconfig
+index 4c60e712f..da5a856c2 100644
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -184,6 +184,16 @@ config MEMCOMP_DEBUG_STATS
+ 	  These counters add hot-path accounting and are intended for
+ 	  diagnosis and tuning.  If unsure, say N.
+ 
++config OP13_AUTOSWAP
++	bool "OnePlus 13 ColorOS dual-layer encrypted swap auto-activation"
++	depends on SWAP && BLK_DEV_LOOP=y && BLK_DEV_DM=y && F2FS_FS=y
++	default y
++	help
++	  Automatically formats and enables ColorOS's hardware-encrypted
++	  hybridswap_crypto partition (high priority) and an F2FS pinned
++	  Direct-IO loop swapfile under /data/nandswap (low priority) from
++	  kernel space after Android boot completes, without userspace scripts.
++
+ config ZSMALLOC
+ 	tristate
+ 
+diff --git a/mm/Makefile b/mm/Makefile
+index 4b9279c42..055bf604e 100644
+--- a/mm/Makefile
++++ b/mm/Makefile
+@@ -76,6 +76,7 @@ ifdef CONFIG_MMU
+ endif
+ 
+ obj-$(CONFIG_SWAP)	+= page_io.o swap_state.o swapfile.o
++obj-$(CONFIG_OP13_AUTOSWAP) += op13_autoswap.o
+ obj-$(CONFIG_ZSWAP)	+= zswap.o
+ obj-$(CONFIG_MEMCOMP)	+= memcomp.o
+ obj-$(CONFIG_HAS_DMA)	+= dmapool.o
+diff --git a/mm/op13_autoswap.c b/mm/op13_autoswap.c
+new file mode 100644
+index 000000000..7b5d33c83
+--- /dev/null
++++ b/mm/op13_autoswap.c
+@@ -0,0 +1,594 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Pure in-kernel ColorOS dual-layer encrypted swap activation for OnePlus 13.
++ *
++ * Layer 1 (high priority, default prio=100):
++ *   ColorOS dedicated hardware-encrypted swap block device
++ *   /dev/block/mapper/hybridswap_crypto (1 GiB dm-default-key over sda13),
++ *   formatted in-kernel with SWAPSPACE2 and activated with SWAP_FLAG_DISCARD.
++ *
++ * Layer 2 (low priority, default prio=10):
++ *   ColorOS per-boot fscrypt directory /data/nandswap/swapfile (default 12 GiB),
++ *   pinned on F2FS (FI_PIN_FILE), preallocated in 256 MiB chunks, bound to an
++ *   in-kernel 4 KiB Direct-IO loop device, and activated without discard so
++ *   pinned F2FS extents are never hole-punched.
++ */
++
++#define pr_fmt(fmt) "op13_autoswap: " fmt
++
++#include <linux/blkdev.h>
++#include <linux/cred.h>
++#include <linux/dcache.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/errno.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/fs_struct.h>
++#include <linux/init.h>
++#include <linux/init_task.h>
++#include <linux/kernel.h>
++#include <linux/kthread.h>
++#include <linux/magic.h>
++#include <linux/minmax.h>
++#include <linux/mm.h>
++#include <linux/moduleparam.h>
++#include <linux/namei.h>
++#include <linux/op13_autoswap.h>
++#include <linux/path.h>
++#include <linux/pid.h>
++#include <linux/rcupdate.h>
++#include <linux/sched/task.h>
++#include <linux/slab.h>
++#include <linux/statfs.h>
++#include <linux/string.h>
++#include <linux/swap.h>
++#include <uapi/linux/loop.h>
++
++#define OP13_HYBRIDSWAP_MAPPER	"/dev/block/mapper/hybridswap_crypto"
++#define OP13_NANDSWAP_DIR	"/data/nandswap"
++#define OP13_NANDSWAP_FILE	"/data/nandswap/swapfile"
++
++#define OP13_MIN_PART_BYTES	(64ULL << 20)
++#define OP13_FALLOC_CHUNK_BYTES	(256ULL << 20)
++#define OP13_POLL_INTERVAL_MS	1000
++#define OP13_MAX_WAIT_SECS	180
++#define OP13_BOTH_WAIT_SECS	90
++
++static bool enable = true;
++module_param(enable, bool, 0444);
++
++static bool part_enable = true;
++module_param(part_enable, bool, 0444);
++
++static int part_prio = 100;
++module_param(part_prio, int, 0444);
++
++static bool file_enable = true;
++module_param(file_enable, bool, 0444);
++
++static unsigned int file_mb = 12288;
++module_param(file_mb, uint, 0444);
++
++static int file_prio = 10;
++module_param(file_prio, int, 0444);
++
++static unsigned int min_free_mb = 8192;
++module_param(min_free_mb, uint, 0444);
++
++static bool part_active;
++module_param(part_active, bool, 0444);
++
++static bool file_active;
++module_param(file_active, bool, 0444);
++
++static unsigned int active_file_mb;
++module_param(active_file_mb, uint, 0444);
++
++static int loop_idx = -1;
++module_param(loop_idx, int, 0444);
++
++static bool op13_sync_init_root(void)
++{
++	struct task_struct *init_tsk;
++	struct path root = {};
++	bool ok = false;
++
++	rcu_read_lock();
++	init_tsk = find_task_by_vpid(1);
++	if (init_tsk)
++		get_task_struct(init_tsk);
++	rcu_read_unlock();
++	if (!init_tsk)
++		return false;
++
++	task_lock(init_tsk);
++	if (init_tsk->fs) {
++		get_fs_root(init_tsk->fs, &root);
++		ok = (root.mnt && root.dentry);
++		if (!ok && root.dentry)
++			path_put(&root);
++	}
++	task_unlock(init_tsk);
++	put_task_struct(init_tsk);
++
++	if (!ok)
++		return false;
++
++	set_fs_root(current->fs, &root);
++	set_fs_pwd(current->fs, &root);
++	path_put(&root);
++	return true;
++}
++
++static bool op13_enter_priv_creds(const struct cred **old_cred,
++				  const struct cred **owned_cred)
++{
++	const struct cred *c = NULL;
++
++	*old_cred = NULL;
++	*owned_cred = NULL;
++
++#ifdef CONFIG_KSU
++	c = READ_ONCE(ksu_cred);
++	if (!c)
++		return false;
++	get_cred(c);
++#else
++	c = prepare_kernel_cred(&init_task);
++	if (!c)
++		return false;
++#endif
++	*owned_cred = c;
++	*old_cred = override_creds(c);
++	return true;
++}
++
++static void op13_exit_priv_creds(const struct cred *old_cred,
++				 const struct cred *owned_cred)
++{
++	if (owned_cred) {
++		revert_creds(old_cred);
++		put_cred(owned_cred);
++	}
++}
++
++static bool op13_probe_hybridswap(struct path *out_path, u64 *out_bytes)
++{
++	struct path p;
++	struct inode *inode;
++	struct file *bdev_file;
++	u64 nr_bytes;
++
++	if (kern_path(OP13_HYBRIDSWAP_MAPPER, LOOKUP_FOLLOW, &p))
++		return false;
++
++	inode = d_inode(p.dentry);
++	if (!inode || !S_ISBLK(inode->i_mode)) {
++		path_put(&p);
++		return false;
++	}
++
++	/*
++	 * d_inode(p.dentry) is the devtmpfs device-node inode, not the bdev
++	 * pseudo-fs inode, so open by i_rdev to read the real block capacity.
++	 */
++	bdev_file = bdev_file_open_by_dev(inode->i_rdev, BLK_OPEN_READ,
++					  NULL, NULL);
++	if (IS_ERR(bdev_file)) {
++		path_put(&p);
++		return false;
++	}
++
++	nr_bytes = bdev_nr_bytes(file_bdev(bdev_file));
++	__fput_sync(bdev_file);
++	if (nr_bytes < OP13_MIN_PART_BYTES) {
++		path_put(&p);
++		return false;
++	}
++
++	if (out_bytes)
++		*out_bytes = nr_bytes;
++	if (out_path)
++		*out_path = p;
++	else
++		path_put(&p);
++	return true;
++}
++
++static bool op13_probe_nandswap_dir(struct path *out_path)
++{
++	struct path p;
++	struct inode *inode;
++
++	if (kern_path(OP13_NANDSWAP_DIR, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &p))
++		return false;
++
++	inode = d_inode(p.dentry);
++	if (!inode || inode->i_sb->s_magic != F2FS_SUPER_MAGIC ||
++	    !IS_ENCRYPTED(inode)) {
++		path_put(&p);
++		return false;
++	}
++
++	if (out_path)
++		*out_path = p;
++	else
++		path_put(&p);
++	return true;
++}
++
++static int op13_write_swap_header(struct file *filp, u64 size_bytes)
++{
++	union swap_header *hdr;
++	u64 total_pages = size_bytes >> PAGE_SHIFT;
++	loff_t pos = 0;
++	ssize_t wr;
++	int err = 0;
++
++	if (total_pages < 16)
++		return -EINVAL;
++	if (total_pages > (u64)UINT_MAX)
++		total_pages = UINT_MAX;
++
++	hdr = kzalloc(PAGE_SIZE, GFP_KERNEL);
++	if (!hdr)
++		return -ENOMEM;
++
++	hdr->info.version = 1;
++	hdr->info.last_page = (__u32)(total_pages - 1);
++	memcpy(hdr->magic.magic, "SWAPSPACE2", 10);
++
++	wr = kernel_write(filp, hdr, PAGE_SIZE, &pos);
++	if (wr != PAGE_SIZE)
++		err = (wr < 0) ? (int)wr : -EIO;
++	else
++		err = vfs_fsync(filp, 0);
++
++	kfree(hdr);
++	return err;
++}
++
++static int op13_mkswap_path(const char *dev_path, u64 size_bytes)
++{
++	struct file *filp;
++	int err;
++
++	filp = filp_open(dev_path, O_RDWR | O_LARGEFILE, 0);
++	if (IS_ERR(filp))
++		return PTR_ERR(filp);
++
++	err = op13_write_swap_header(filp, size_bytes);
++	filp_close(filp, NULL);
++	/* PF_KTHREAD defers fput_close() to delayed_fput_work; flush before swapon(O_EXCL). */
++	flush_delayed_fput();
++	return err;
++}
++
++static int op13_swapon_retry(const char *dev_path, int flags)
++{
++	int attempt, err = -EBUSY;
++
++	for (attempt = 0; attempt < 25; attempt++) {
++		flush_delayed_fput();
++		err = op13_swapon_kernel(dev_path, flags);
++		if (err != -EBUSY)
++			return err;
++		msleep(40);
++	}
++	return err;
++}
++
++static void op13_activate_hybridswap(void)
++{
++	struct path part_path;
++	u64 nr_bytes = 0;
++	char *path_buf;
++	const char *swapon_path = OP13_HYBRIDSWAP_MAPPER;
++	int flags, err;
++
++	if (!op13_probe_hybridswap(&part_path, &nr_bytes)) {
++		pr_warn("hybridswap_crypto not ready, skipping partition swap\n");
++		return;
++	}
++
++	path_buf = kmalloc(PATH_MAX, GFP_KERNEL);
++	if (path_buf) {
++		char *resolved = d_path(&part_path, path_buf, PATH_MAX);
++
++		if (!IS_ERR(resolved))
++			swapon_path = resolved;
++	}
++	path_put(&part_path);
++
++	err = op13_mkswap_path(swapon_path, nr_bytes);
++	if (err) {
++		pr_err("failed to format %s (%llu MiB): %d\n",
++		       swapon_path, nr_bytes >> 20, err);
++		kfree(path_buf);
++		return;
++	}
++
++	flags = SWAP_FLAG_PREFER |
++		(clamp(part_prio, 0, SWAP_FLAG_PRIO_MASK) & SWAP_FLAG_PRIO_MASK) |
++		SWAP_FLAG_DISCARD;
++	err = op13_swapon_retry(swapon_path, flags);
++	if (err) {
++		pr_err("swapon(%s) failed: %d\n", swapon_path, err);
++	} else {
++		WRITE_ONCE(part_active, true);
++		pr_info("activated hybridswap_crypto on %s (%llu MiB, prio=%d, discard=on)\n",
++			swapon_path, nr_bytes >> 20,
++			clamp(part_prio, 0, SWAP_FLAG_PRIO_MASK));
++	}
++
++	kfree(path_buf);
++}
++
++static unsigned int op13_pick_swapfile_mb(const struct path *dir_path)
++{
++	static const unsigned int fallbacks[] = { 8192, 4096 };
++	struct kstatfs st;
++	u64 avail_mb;
++	unsigned int req = file_mb;
++	size_t i;
++
++	if (!req)
++		return 0;
++
++	if (vfs_statfs(dir_path, &st))
++		return 0;
++
++	avail_mb = ((u64)st.f_bavail * (u64)st.f_bsize) >> 20;
++	if (avail_mb >= (u64)req + (u64)min_free_mb)
++		return req;
++
++	for (i = 0; i < ARRAY_SIZE(fallbacks); i++) {
++		if (fallbacks[i] < req &&
++		    avail_mb >= (u64)fallbacks[i] + (u64)min_free_mb) {
++			pr_warn("/data free=%llu MiB, stepping swapfile from %u MiB down to %u MiB\n",
++				avail_mb, req, fallbacks[i]);
++			return fallbacks[i];
++		}
++	}
++
++	pr_warn("/data free=%llu MiB below required %u+%u MiB, skipping swapfile\n",
++		avail_mb, req, min_free_mb);
++	return 0;
++}
++
++static void op13_unlink_swapfile(void)
++{
++	struct path parent;
++	struct dentry *victim;
++
++	victim = start_removing_path(OP13_NANDSWAP_FILE, &parent);
++	if (IS_ERR(victim))
++		return;
++
++	if (d_is_positive(victim))
++		vfs_unlink(mnt_idmap(parent.mnt), d_inode(parent.dentry),
++			   victim, NULL);
++	end_removing_path(&parent, victim);
++}
++
++static bool op13_wait_loop_node(int idx, char *buf, size_t buflen)
++{
++	static const char * const fmts[] = {
++		"/dev/block/loop%d",
++		"/dev/loop%d",
++	};
++	int wait_step;
++	size_t i;
++
++	for (wait_step = 0; wait_step < 150; wait_step++) {
++		for (i = 0; i < ARRAY_SIZE(fmts); i++) {
++			struct path p;
++
++			snprintf(buf, buflen, fmts[i], idx);
++			if (!kern_path(buf, LOOKUP_FOLLOW, &p)) {
++				bool ok = d_inode(p.dentry) &&
++					  S_ISBLK(d_inode(p.dentry)->i_mode);
++				path_put(&p);
++				if (ok)
++					return true;
++			}
++		}
++		msleep(20);
++	}
++	return false;
++}
++
++static void op13_activate_nandswap_file(void)
++{
++	struct path dir_path;
++	struct file *filp;
++	unsigned int target_mb;
++	u64 total_bytes, done;
++	char loop_path[32];
++	bool dio = false;
++	int idx, flags, err;
++
++	if (!op13_probe_nandswap_dir(&dir_path)) {
++		pr_warn("/data/nandswap not ready, skipping swapfile\n");
++		return;
++	}
++
++	target_mb = op13_pick_swapfile_mb(&dir_path);
++	path_put(&dir_path);
++	if (!target_mb)
++		return;
++
++	total_bytes = (u64)target_mb << 20;
++	op13_unlink_swapfile();
++
++	filp = filp_open(OP13_NANDSWAP_FILE,
++			 O_RDWR | O_CREAT | O_TRUNC | O_LARGEFILE, 0600);
++	if (IS_ERR(filp)) {
++		pr_err("failed to create %s: %ld\n",
++		       OP13_NANDSWAP_FILE, PTR_ERR(filp));
++		return;
++	}
++
++	err = op13_f2fs_set_pin_file_kernel(filp, 1);
++	if (err < 0) {
++		pr_err("F2FS pin failed on %s: %d\n", OP13_NANDSWAP_FILE, err);
++		filp_close(filp, NULL);
++		op13_unlink_swapfile();
++		return;
++	}
++
++	for (done = 0; done < total_bytes; done += OP13_FALLOC_CHUNK_BYTES) {
++		u64 chunk = min_t(u64, OP13_FALLOC_CHUNK_BYTES,
++				  total_bytes - done);
++
++		err = vfs_fallocate(filp, 0, (loff_t)done, (loff_t)chunk);
++		if (err) {
++			pr_err("fallocate failed at %llu/%llu MiB: %d\n",
++			       done >> 20, total_bytes >> 20, err);
++			filp_close(filp, NULL);
++			op13_unlink_swapfile();
++			return;
++		}
++		cond_resched();
++	}
++
++	err = vfs_fsync(filp, 0);
++	if (err) {
++		pr_err("fsync failed on %s: %d\n", OP13_NANDSWAP_FILE, err);
++		filp_close(filp, NULL);
++		flush_delayed_fput();
++		op13_unlink_swapfile();
++		return;
++	}
++
++	idx = op13_loop_bind_file_kernel(filp, PAGE_SIZE, LO_FLAGS_DIRECT_IO,
++					 &dio);
++	filp_close(filp, NULL);
++	flush_delayed_fput();
++	if (idx < 0) {
++		pr_err("loop bind failed for %s: %d\n",
++		       OP13_NANDSWAP_FILE, idx);
++		op13_unlink_swapfile();
++		return;
++	}
++
++	if (!op13_wait_loop_node(idx, loop_path, sizeof(loop_path))) {
++		pr_err("timed out waiting for loop%d device node\n", idx);
++		op13_loop_unbind_kernel(idx);
++		op13_unlink_swapfile();
++		return;
++	}
++
++	err = op13_mkswap_path(loop_path, total_bytes);
++	if (err) {
++		pr_err("failed to format %s (%u MiB): %d\n",
++		       loop_path, target_mb, err);
++		op13_loop_unbind_kernel(idx);
++		op13_unlink_swapfile();
++		return;
++	}
++
++	/*
++	 * Never pass SWAP_FLAG_DISCARD on the F2FS-backed loop device:
++	 * loop translates discard requests into FALLOC_FL_PUNCH_HOLE, which
++	 * would punch holes in pinned F2FS extents.
++	 */
++	flags = SWAP_FLAG_PREFER |
++		(clamp(file_prio, 0, SWAP_FLAG_PRIO_MASK) & SWAP_FLAG_PRIO_MASK);
++	err = op13_swapon_retry(loop_path, flags);
++	if (err) {
++		pr_err("swapon(%s) failed: %d\n", loop_path, err);
++		op13_loop_unbind_kernel(idx);
++		op13_unlink_swapfile();
++		return;
++	}
++
++	WRITE_ONCE(loop_idx, idx);
++	WRITE_ONCE(active_file_mb, target_mb);
++	WRITE_ONCE(file_active, true);
++	pr_info("activated %s via %s (%u MiB, prio=%d, f2fs_pin=on, dio=%s, discard=off)\n",
++		OP13_NANDSWAP_FILE, loop_path, target_mb,
++		clamp(file_prio, 0, SWAP_FLAG_PRIO_MASK),
++		dio ? "on" : "off");
++}
++
++static int op13_autoswap_thread(void *unused)
++{
++	int elapsed;
++	bool part_ready = false, dir_ready = false;
++
++	if (!enable || (!part_enable && !file_enable))
++		return 0;
++
++	if (unshare_fs_struct()) {
++		pr_err("unshare_fs_struct failed\n");
++		return 0;
++	}
++
++	/* Allow second-stage init and SELinux policy/cred setup to finish. */
++	msleep(5000);
++
++	for (elapsed = 5; elapsed < OP13_MAX_WAIT_SECS; elapsed++) {
++		const struct cred *old_cred, *owned_cred;
++
++		if (kthread_should_stop())
++			return 0;
++
++		if (op13_sync_init_root() &&
++		    op13_enter_priv_creds(&old_cred, &owned_cred)) {
++			part_ready = op13_probe_hybridswap(NULL, NULL);
++			dir_ready = op13_probe_nandswap_dir(NULL);
++			op13_exit_priv_creds(old_cred, owned_cred);
++
++			if (part_ready && dir_ready)
++				break;
++			if (elapsed >= OP13_BOTH_WAIT_SECS &&
++			    ((part_enable && part_ready) ||
++			     (file_enable && dir_ready)))
++				break;
++		}
++
++		msleep(OP13_POLL_INTERVAL_MS);
++	}
++
++	if (!part_ready && !dir_ready) {
++		pr_warn("timed out after %ds waiting for ColorOS hybridswap/nandswap\n",
++			OP13_MAX_WAIT_SECS);
++		return 0;
++	}
++
++	/* Let init.oplus.nandswap.sh finish its post-boot probe cleanly. */
++	msleep(2000);
++
++	if (op13_sync_init_root()) {
++		const struct cred *old_cred, *owned_cred;
++
++		if (op13_enter_priv_creds(&old_cred, &owned_cred)) {
++			if (part_enable)
++				op13_activate_hybridswap();
++			if (file_enable)
++				op13_activate_nandswap_file();
++			op13_exit_priv_creds(old_cred, owned_cred);
++		}
++	}
++
++	pr_info("done (part_active=%d, file_active=%d, file_mb=%u, loop=%d)\n",
++		READ_ONCE(part_active), READ_ONCE(file_active),
++		READ_ONCE(active_file_mb), READ_ONCE(loop_idx));
++	return 0;
++}
++
++static int __init op13_autoswap_init(void)
++{
++	struct task_struct *tsk;
++
++	if (!enable || (!part_enable && !file_enable))
++		return 0;
++
++	tsk = kthread_run(op13_autoswap_thread, NULL, "op13_autoswap");
++	if (IS_ERR(tsk))
++		pr_err("failed to start kthread: %ld\n", PTR_ERR(tsk));
++	return 0;
++}
++late_initcall(op13_autoswap_init);
+diff --git a/mm/swapfile.c b/mm/swapfile.c
+index 1f607f6f0..21766ef79 100644
+--- a/mm/swapfile.c
++++ b/mm/swapfile.c
+@@ -43,6 +43,7 @@
+ #include <linux/zswap.h>
+ #include <linux/plist.h>
+ #include <linux/memcomp.h>
++#include <linux/op13_autoswap.h>
+ 
+ #include <asm/tlbflush.h>
+ #include <linux/leafops.h>
+@@ -3734,7 +3735,7 @@ static int setup_swap_clusters_info(struct swap_info_struct *si,
+ 	return err;
+ }
+ 
+-SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
++static int do_swapon_filename(struct filename *name, int swap_flags)
+ {
+ 	struct swap_info_struct *si;
+ 	struct file *swap_file = NULL;
+@@ -3768,7 +3769,6 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
+ 	INIT_WORK(&si->discard_work, swap_discard_work);
+ 	INIT_WORK(&si->reclaim_work, swap_reclaim_work);
+ 
+-	CLASS(filename, name)(specialfile);
+ 	swap_file = file_open_name(name, O_RDWR | O_LARGEFILE | O_EXCL, 0);
+ 	if (IS_ERR(swap_file)) {
+ 		error = PTR_ERR(swap_file);
+@@ -3982,6 +3982,20 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
+ 	return error;
+ }
+ 
++SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
++{
++	CLASS(filename, name)(specialfile);
++	return do_swapon_filename(name, swap_flags);
++}
++
++#ifdef CONFIG_OP13_AUTOSWAP
++int op13_swapon_kernel(const char *specialfile, int swap_flags)
++{
++	CLASS(filename_kernel, name)(specialfile);
++	return do_swapon_filename(name, swap_flags);
++}
++#endif
++
+ void si_swapinfo(struct sysinfo *val)
+ {
+ 	unsigned int type;
