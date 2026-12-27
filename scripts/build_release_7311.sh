@@ -1,9 +1,9 @@
 #!/bin/bash
 # End-to-end release packager for OnePlus 13 (SM8750 / PJZ110) Linux 7.3.11-bushi.love.
 # Produces:
+#   - out/boot-release/boot-fasttest.img (unpadded header v4 for fastboot boot)
 #   - out/boot-release/boot-full.img (96 MiB header v4 + AVB hash footer)
 #   - out/boot-release/AnyKernel3-OP13-7.3.11-bushi.love.zip (verified with test_ak3.sh)
-#   - out/power-7311-release/addon/bushi_addon-v1.0.0-7.3.11-bushi.love.zip (unified WebUI + tuning + cvchg/uvctl)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -15,7 +15,7 @@ T=$B/stage
 ST=$ROOT/device/op13/stock
 JOBS=${JOBS:-12}
 
-export PATH=/usr/lib/llvm-22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH="/usr/lib/llvm-22/bin:${HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export LC_ALL=C.UTF-8 RUSTUP_TOOLCHAIN=1.98.1 LIBCLANG_PATH=/usr/lib/llvm-22/lib
 export KBUILD_KCONFIG="$O/Kconfig.pjz110"
 export KBUILD_BUILD_HOST=build-host KBUILD_BUILD_USER=build-user KBUILD_BUILD_VERSION=1
@@ -38,7 +38,7 @@ for repo in mods8750 msm8750 hmbird; do
         exit 1
     }
 done
-for patch in autofdo ptshare hans sched; do
+for patch in memcomp-swap fq-guard autofdo ptshare hans sched; do
     git -C "$C" apply --reverse --check "$ROOT/scripts/ack-7311-op13-$patch.patch" || {
         echo "build_release_7311: check the prepared GKI tree ($patch)" >&2
         exit 1
@@ -58,7 +58,9 @@ sha256sum "$profile" > "$O/autofdo.sha256"
 GKI_MAKE=("${KMAKE[@]}" "CLANG_AUTOFDO_PROFILE=$profile")
 
 check_release_config() {
-    for opt in PTSHARE PER_VMA_LOCK SPLIT_PTE_PTLOCKS AUTOFDO_CLANG SCHED_BORE \
+    for opt in SWAP MEMCOMP CRYPTO_ZSTD ZSMALLOC \
+               TCP_CONG_BBR DEFAULT_BBR NET_SCH_FQ NET_SCH_DEFAULT DEFAULT_FQ NET_SCH_FQ_GUARD \
+               PTSHARE PER_VMA_LOCK SPLIT_PTE_PTLOCKS AUTOFDO_CLANG SCHED_BORE \
                SCHED_CLASS_EXT ANDROID_BINDER_IPC_RUST ANDROID_VENDOR_HOOKS \
                ANDROID_VENDOR_OEM_DATA CGROUP_FREEZER CFS_BANDWIDTH NETFILTER IPV6 \
                DEBUG_INFO_BTF_MODULES MODULE_SIG MODVERSIONS; do
@@ -67,10 +69,24 @@ check_release_config() {
             exit 1
         }
     done
-    if grep -qx 'CONFIG_HUGETLB_PAGE=y' "$O/.config"; then
-        echo 'build_release_7311: PTShare requires HugeTLB off' >&2
+    grep -qx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"' "$O/.config" || {
+        echo 'build_release_7311: need CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"' >&2
         exit 1
-    fi
+    }
+    grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' "$O/.config" || {
+        echo 'build_release_7311: need CONFIG_DEFAULT_TCP_CONG="bbr"' >&2
+        exit 1
+    }
+    grep -qx 'CONFIG_DEFAULT_NET_SCH="fq"' "$O/.config" || {
+        echo 'build_release_7311: need CONFIG_DEFAULT_NET_SCH="fq"' >&2
+        exit 1
+    }
+    for off in HUGETLB_PAGE ZRAM ZSWAP; do
+        if grep -Eq "^CONFIG_$off=[ym]$" "$O/.config"; then
+            echo "build_release_7311: CONFIG_$off must be disabled" >&2
+            exit 1
+        fi
+    done
 }
 
 # 1. Build 7.3.11-bushi.love GKI Image + signed modules
@@ -81,10 +97,13 @@ GKI_CMDLINE=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$C/arch/arm64/configs/g
 "$C/scripts/config" --file "$O/.config" \
     --set-str LOCALVERSION "-bushi.love" \
     -d LOCALVERSION_AUTO \
-    -d ZRAM -d ZSWAP \
+    -e SWAP -d ZRAM -d ZSWAP \
     -e MEMCOMP --set-str MEMCOMP_DEFAULT_COMPRESSOR zstd -d MEMCOMP_DEBUG_STATS \
     -e ZSMALLOC --set-val ZSMALLOC_CHAIN_SIZE 16 -d ZSMALLOC_STAT \
     -e CRYPTO_LZ4 -e CRYPTO_LZ4HC -e CRYPTO_ZSTD \
+    -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e DEFAULT_BBR -d DEFAULT_CUBIC --set-str DEFAULT_TCP_CONG bbr \
+    -e NET_SCH_FQ -e NET_SCH_DEFAULT -e DEFAULT_FQ -d DEFAULT_PFIFO_FAST --set-str DEFAULT_NET_SCH fq \
+    -e NET_SCH_FQ_GUARD \
     -e SCHED_BORE -e SCHED_CLASS_EXT -e AUTOFDO_CLANG \
     -d HUGETLBFS -e PTSHARE \
     -d SLUB_DEBUG -d MEM_ALLOC_PROFILING \
@@ -290,14 +309,5 @@ python3 -I "$AVB/avbtool.py" info_image --image "$B/boot-full.img" > "$B/boot-fu
 # 6. Pack AnyKernel3 zip & verify
 VARIANT=release bash "$ROOT/scripts/build_ak3_7311.sh"
 bash "$ROOT/scripts/test_ak3.sh" "$B/AnyKernel3-OP13-$REL.zip"
-
-# 7. Optional: build & verify bushi_addon (unified WebUI + tuning + cvchg v2.4.3 + uvctl v13.0.0)
-if [[ ${BUILD_ADDON:-${BUILD_POWER:-1}} == 1 ]]; then
-    export OP13_POWER_TARGET=release USE_CCACHE=0
-    bash "$ROOT/scripts/build_cvchg.sh"
-    bash "$ROOT/scripts/build_uvctl.sh"
-    python3 -I "$ROOT/scripts/build_addon_7311.py" --release
-    python3 -I "$ROOT/scripts/check_addon_7311.py"
-fi
 
 echo "build_release_7311: OK ($REL)"

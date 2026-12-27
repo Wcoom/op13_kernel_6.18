@@ -1,5 +1,5 @@
 #!/bin/bash
-# Prepare src/common-test4-mc from a verified src/common (02acd9f48d89ea3de6ece4e01214f010626d5622)
+# Prepare src/common-test4-mc from a verified src/common (bd74e0225639a48df0bbb7dd7ce2ca0e0818f0c9)
 # by applying the OnePlus 13 7.3.11 GKI patch series in order.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,10 +25,12 @@ PATCHES=(
     ack-7311-op13-ucsi.patch
     ack-7311-op13-memcomp.patch
     ack-7311-op13-memcomp-fix.patch
+    ack-7311-op13-memcomp-swap.patch
     ack-7311-op13-rust-binder.patch
     ack-7311-op13-bore.patch
     ack-7311-op13-f2fs-ptshare.patch
     ack-7311-op13-bbr3.patch
+    ack-7311-op13-fq-guard.patch
     ack-7311-op13-mm-arm64-backports.patch
     ack-7311-op13-fs-gpio-fixes.patch
     ack-7311-op13-modload-order.patch

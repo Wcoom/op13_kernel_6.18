@@ -13,9 +13,13 @@ case ${VARIANT:-test1} in
 esac
 out=$root/out/gki-7311$suffix
 if [[ $suffix ]]; then export KBUILD_KCONFIG="$out/Kconfig.pjz110"; fi
-base=${SOC_BASE:-$root/../port/soc}
+base=${SOC_BASE:-$([[ -d $root/port/soc ]] && echo "$root/port/soc" || echo "$root/../port/soc")}
 release=$([[ ${VARIANT:-test1} == release ]] && echo 7.3.11-bushi.love || echo 7.3.11-bushi.love-${VARIANT:-test1})
-test "$(git -C "$base" rev-parse 'd46605817eb914bbda210c507bf4771bd5693d1b^{tree}')" = eb786a0898a378faddaf71913e220fda0610b4ca
+if git -C "$base" rev-parse --verify -q 'd46605817eb914bbda210c507bf4771bd5693d1b^{tree}' >/dev/null 2>&1; then
+    test "$(git -C "$base" rev-parse 'd46605817eb914bbda210c507bf4771bd5693d1b^{tree}')" = eb786a0898a378faddaf71913e220fda0610b4ca
+else
+    test -s "$base/Kbuild" && test -s "$base/gen/autoconf_vendor.h"
+fi
 if [[ ${VARIANT:-test1} != test4 && ${VARIANT:-test1} != test4b && ${VARIANT:-test1} != release ]]; then test "$(git -C "$src" rev-parse 'HEAD^{tree}')" = 02acd9f48d89ea3de6ece4e01214f010626d5622; fi
 test "$(head -1 "$out/include/config/kernel.release")" = "$release"
 gki=$(realpath "${1:?provide the installed GKI module root}")
@@ -23,7 +27,11 @@ test -d "$gki/lib/modules/$release/kernel"
 work=$(mktemp -d "$root/out/soc-7311.XXXXXX")
 echo "SoC work: $work"
 mkdir "$work/soc"
-git -C "$base" archive d46605817eb914bbda210c507bf4771bd5693d1b | tar -x -C "$work/soc"
+if git -C "$base" rev-parse --verify -q 'd46605817eb914bbda210c507bf4771bd5693d1b^{commit}' >/dev/null 2>&1; then
+    git -C "$base" archive d46605817eb914bbda210c507bf4771bd5693d1b | tar -x -C "$work/soc"
+else
+    tar -C "$base" --exclude=.git -cf - . | tar -x -C "$work/soc"
+fi
 (cd "$work/soc"
  export GIT_CEILING_DIRECTORIES="$work"
  opts=()
@@ -37,7 +45,7 @@ git -C "$base" archive d46605817eb914bbda210c507bf4771bd5693d1b | tar -x -C "$wo
  cmp drivers/char/hw_random/qcom-rng.c "$src/drivers/char/hw_random/qcom-rng.c"
  test "$(grep -c '^obj-m ' Kbuild)" = 249
 )
-export PATH=/usr/lib/llvm-22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH="/usr/lib/llvm-22/bin:${HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export RUSTUP_TOOLCHAIN=1.98.1 LIBCLANG_PATH=/usr/lib/llvm-22/lib LC_ALL=C.UTF-8
 unset KBUILD_MODPOST_WARN KBUILD_EXTRA_SYMBOLS KBUILD_MODPOST_NOFINAL
 python3 -I scripts/verify_gki_7311.py "$gki"

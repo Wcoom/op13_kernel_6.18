@@ -14,7 +14,8 @@
 __pycache__/
 /vendor/
 # Third-party packaging tools staged locally
-/tools/AnyKernel3/
-/tools/AnyKernel3-arm64/
+/port/
+/tools/AnyKernel3
+/tools/AnyKernel3-arm64
 /tools/avb/
-/tools/mkbootimg/
+/tools/mkbootimg

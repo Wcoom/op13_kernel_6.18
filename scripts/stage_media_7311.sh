@@ -6,7 +6,7 @@ work=$(realpath "$1")
 soc_work=$(realpath "$2")
 out=$PWD/out/gki-7311-$VARIANT
 release=$([[ $VARIANT == release ]] && echo 7.3.11-bushi.love || echo 7.3.11-bushi.love-$VARIANT)
-export PATH=/usr/lib/llvm-22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH="/usr/lib/llvm-22/bin:${HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 test ! -e "$work/stage"
 cp -a "$soc_work/stage" "$work/stage"
 dest=$work/stage/lib/modules/$release/updates

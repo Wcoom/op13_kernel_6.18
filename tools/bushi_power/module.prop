@@ -1,6 +1,0 @@
-id=bushi_power
-name=bushi.love · 恒压充电与电池解容
-version=@VERSION@
-versionCode=@CODE@
-author=枫落1911 · UserCrazyLove
-description=一加 13 PJZ110 · @RELEASE@ 专用。集成 cvchg @CVCHG@ 和 uvctl 13.0.0。@DEFAULT@。请勿同时启用独立版。

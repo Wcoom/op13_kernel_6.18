@@ -3,7 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 for file in scripts/*.sh tools/*.sh; do bash -n "$file"; done
-for file in tools/bushi_power/*.sh tools/bushi_addon/*.sh tools/bushi_addon/bin/*.sh tools/bushi_addon/system/vendor/bin/modprobe; do sh -n "$file"; done
 python3 -I - <<'PY'
 from pathlib import Path
 import re
