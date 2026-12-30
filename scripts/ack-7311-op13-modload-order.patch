@@ -1,22 +1,103 @@
 diff --git a/kernel/module/main.c b/kernel/module/main.c
-index e073e6f72..26f129d86 100644
 --- a/kernel/module/main.c
 +++ b/kernel/module/main.c
-@@ -3456,6 +3456,17 @@ static int early_mod_check(struct load_info *info, int flags)
+@@ -17,6 +17,8 @@
+ #include <linux/kallsyms.h>
+ #include <linux/buildid.h>
+ #include <linux/fs.h>
++#include <linux/file.h>
++#include <linux/mm.h>
+ #include <linux/kernel.h>
+ #include <linux/kernel_read_file.h>
+ #include <linux/kstrtox.h>
+@@ -3442,6 +3444,31 @@ static int unknown_module_param_cb(char *param, char *val, const char *modname,
+ 	return 0;
+ }
+ 
++/*
++ * Built-ins with a registered /sys/module entry occupy the same name
++ * checked by mod_sysfs_init(), but are absent from the modules list.
++ * Dynamic entries have a non-NULL owner even during load and teardown.
++ */
++static bool module_builtin_registered(const char *name)
++{
++#ifdef CONFIG_SYSFS
++	struct kobject *kobj;
++	bool builtin;
++
++	if (!module_kset)
++		return false;
++	kobj = kset_find_obj(module_kset, name);
++	if (!kobj)
++		return false;
++	builtin = get_ktype(kobj) == &module_ktype &&
++		  !container_of(kobj, struct module_kobject, kobj)->mod;
++	kobject_put(kobj);
++	return builtin;
++#else
++	return false;
++#endif
++}
++
+ /* Module within temporary copy, this doesn't do any allocation  */
+ static int early_mod_check(struct load_info *info, int flags)
+ {
+@@ -3456,6 +3483,19 @@ static int early_mod_check(struct load_info *info, int flags)
  		return -EPERM;
  	}
  
 +	/*
-+	 * Return -EEXIST before checking modversions when a module with the
-+	 * same name is already loaded (e.g. second-stage modprobe walking
-+	 * stock 6.6 vendor/system DLKMs after first-stage 7.3 preload).
++	 * Reject second-stage duplicates after signature, ELF and blacklist
++	 * checks. Keep the patient wait and the later checks against mod->name
++	 * since another load may win while this image is being validated.
 +	 */
 +	mutex_lock(&module_mutex);
 +	err = module_patient_check_exists(info->name, FAIL_DUP_MOD_BECOMING);
 +	mutex_unlock(&module_mutex);
 +	if (err)
 +		return err;
++	if (module_builtin_registered(info->name))
++		return -EEXIST;
 +
  	err = rewrite_section_headers(info, flags);
  	if (err)
  		return err;
+@@ -3701,15 +3741,38 @@ static int load_module(struct load_info *info, const char __user *uargs,
+ static bool op13_modload_tolerate;
+ core_param(op13_modload_tolerate, op13_modload_tolerate, bool, 0644);
+ 
++/*
++ * Keep stock bring-up tolerance. Only the ramdisk batch helper needs
++ * strict results here, after finit_module callers share the load result.
++ * This path check cannot grant permission or change what gets loaded.
++ */
++static bool op13_is_batch_helper(void)
++{
++	static const char helper[] = "/k618_umh";
++	struct file *exe __free(fput) = get_task_exe_file(current);
++	char buf[sizeof(helper)];
++	char *path;
++
++	if (!exe)
++		return false;
++	path = d_path(&exe->f_path, buf, sizeof(buf));
++	return !IS_ERR(path) && !strcmp(path, helper);
++}
++
+ static int op13_tolerate(int err, struct file *file)
+ {
+ 	if (err >= 0 || err == -EEXIST || !op13_modload_tolerate)
+ 		return err;
++	if (file && op13_is_batch_helper()) {
++		if (err != -ENOEXEC)
++			pr_err("op13: %pD did not load (%d), caller k618_umh\n", file, err);
++		return err;
++	}
+ 	if (err == -ENOEXEC)
+ 		return 0;
+ 	if (file)
+ 		pr_emerg("op13: %pD did not load (%d), answered as loaded\n", file, err);
+ 	else
+ 		pr_emerg("op13: init_module did not load (%d), answered as loaded\n", err);
+ 	return 0;
+ }

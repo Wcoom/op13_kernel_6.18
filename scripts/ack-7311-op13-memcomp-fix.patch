@@ -26,41 +26,141 @@ index ac7dd70d0..34f99b3d2 100644
  			continue;
  		if (!refcount_dec_and_test(&entry->refcnt)) {
 diff --git a/mm/memcomp/recomp.h b/mm/memcomp/recomp.h
-index 508ba5cca..92690889d 100644
+index 508ba5cca..14975aa6d 100644
 --- a/mm/memcomp/recomp.h
 +++ b/mm/memcomp/recomp.h
-@@ -67,7 +67,7 @@ static struct memcomp_recomp memcomp_recomp = {
+@@ -14,6 +14,7 @@
+ #include <linux/kstrtox.h>
+ #include <linux/lz4.h>
+ #include <linux/nodemask.h>
++#include <linux/spinlock.h>
+ #include <linux/workqueue.h>
+ 
+ #include "recomp_dict.h"
+@@ -33,6 +34,7 @@
+ enum mc16_recomp_outcome {
+ 	MC16_RECOMP_UNTOUCHED,
+ 	MC16_RECOMP_DONE,
++	MC16_RECOMP_DEDUPED,
+ 	MC16_RECOMP_ABORTED,
+ 	MC16_RECOMP_SKIPPED,
+ };
+@@ -63,11 +65,12 @@ static struct memcomp_recomp memcomp_recomp = {
+ 	.enabled = true,
+ 	.dict_enabled = true,
+ };
++static DEFINE_SPINLOCK(memcomp_recomp_lock);
+ 
  static inline bool memcomp_recomp_active(void)
  {
- 	return READ_ONCE(memcomp_recomp.ready) &&
+-	return READ_ONCE(memcomp_recomp.ready) &&
 -	       READ_ONCE(memcomp_recomp.enabled) &&
++	return smp_load_acquire(&memcomp_recomp.ready) &&
 +	       (READ_ONCE(memcomp_recomp.enabled) || mc16_dedup_active()) &&
  	       static_branch_likely(&memcomp_direct_lz4);
  }
  
-@@ -158,7 +158,7 @@ memcomp_recomp_dedup(struct memcomp_ref *ref, struct memcomp_recomp *rc,
+@@ -126,6 +129,12 @@ static inline bool mc16_recomp_mark(struct memcomp_ref *ref,
+ 	mutex_unlock(memcomp_lock_of(ref->token));
+ 	return marked;
+ }
++
++static inline void mc16_dedup_put_cand(unsigned long handle, u16 len)
++{
++	if (mc16_dedup_put(0, handle) && len && len <= PAGE_SIZE)
++		memcomp_compressed_bytes_sub(len);
++}
+ 
+ /*
+  * Try to hand @ref a block that already holds the same plaintext.  The page is
+@@ -158,55 +167,56 @@ memcomp_recomp_dedup(struct memcomp_ref *ref, struct memcomp_recomp *rc,
  		cand_flags = entry->compr_flags;
  		tried[nr_tried++] = cand_handle;
  		if (cand_handle == old_handle || !cand_len ||
 -		    cand_len > PAGE_SIZE) {
+-			mc16_dedup_put(0, cand_handle);
 +		    cand_len > PAGE_SIZE || cand_len > old_bytes) {
- 			mc16_dedup_put(0, cand_handle);
++			mc16_dedup_put_cand(cand_handle, cand_len);
  			continue;
  		}
-@@ -204,6 +204,7 @@ memcomp_recomp_dedup(struct memcomp_ref *ref, struct memcomp_recomp *rc,
+ 
+ 		local_lock(&memcomp_read_bufs.lock);
+ 		src = zs_obj_read_begin(memcomp_pools[0], cand_handle, cand_len,
+ 					this_cpu_ptr(&memcomp_read_bufs)->buf);
+ 		ret = memcomp_decompress_payload(src, cand_len, rc->verify_buf,
+ 						 !!(cand_flags & MC16_F_DICT));
+ 		zs_obj_read_end(memcomp_pools[0], cand_handle, cand_len, src);
+ 		local_unlock(&memcomp_read_bufs.lock);
+ 		if (ret || memcmp(rc->plain_buf, rc->verify_buf, PAGE_SIZE)) {
+ 			if (!ret)
+ 				atomic64_inc(&mc16_dedup_collisions);
+-			mc16_dedup_put(0, cand_handle);
++			mc16_dedup_put_cand(cand_handle, cand_len);
+ 			continue;
+ 		}
+ 
+ 		mutex_lock(lock);
+ 		if (!mc16_view_locked(ref, &view) ||
+ 		    !mc16_flags_valid(*view.flags) ||
+ 		    mc16_flags_state(*view.flags) != MC16_STORED ||
+ 		    *view.word != old_handle ||
+ 		    (u32)*view.length + 1 != old_bytes ||
+ 		    (*view.flags & MC16_F_REFRESH_PENDING)) {
+ 			mutex_unlock(lock);
+-			mc16_dedup_put(0, cand_handle);
++			mc16_dedup_put_cand(cand_handle, cand_len);
+ 			*outcome = MC16_RECOMP_ABORTED;
+ 			return true;
+ 		}
+ 		old_dedup = !!(*view.flags & MC16_F_DEDUP);
+ 		delta = old_bytes - cand_len;
+ 		/* The pinned reference becomes the slot's own reference. */
+ 		mc16_recomp_commit_locked(ref, &view, cand_handle, cand_len, delta,
+ 					  !!(cand_flags & MC16_F_DICT), true);
+ 		mutex_unlock(lock);
+ 
+ 		freed = true;
+ 		if (old_dedup)
+ 			freed = mc16_dedup_put(0, old_handle);
+ 		else
+ 			memcomp_zs_free(0, old_handle);
  		if (freed) {
  			memcomp_compressed_bytes_sub(old_bytes);
  			atomic64_add(old_bytes, &rc->saved_bytes);
 +			atomic64_add(old_bytes, &mc16_dedup_saved_bytes);
  		}
  		atomic64_inc(&mc16_dedup_hits);
- 		*outcome = MC16_RECOMP_DONE;
-@@ -275,6 +276,29 @@ static enum mc16_recomp_outcome memcomp_recomp_slot(struct memcomp_ref *ref)
+-		*outcome = MC16_RECOMP_DONE;
++		*outcome = MC16_RECOMP_DEDUPED;
+ 		return true;
+ 	}
+ 	return false;
+@@ -226,9 +236,13 @@ static enum mc16_recomp_outcome memcomp_recomp_slot(struct memcomp_ref *ref)
+ 	LZ4_streamHC_t *dict_ctx;
+ 	bool old_dedup, dedup, freed;
+ 	bool use_dict = false;
++	bool recomp_on = READ_ONCE(rc->enabled);
++	bool dedup_on = mc16_dedup_active();
+ 	u64 hash = 0;
+ 	void *src;
+ 
++	if (!recomp_on && !dedup_on)
++		return MC16_RECOMP_UNTOUCHED;
+ 	lock = memcomp_lock_of(ref->token);
+ 	mutex_lock(lock);
+ 	if (!mc16_view_locked(ref, &view) || !mc16_flags_valid(*view.flags) ||
+@@ -270,12 +284,35 @@ static enum mc16_recomp_outcome memcomp_recomp_slot(struct memcomp_ref *ref)
+ 	if (ret)
+ 		return MC16_RECOMP_ABORTED;
+ 
+-	if (mc16_dedup_active()) {
++	if (dedup_on) {
+ 		hash = mc16_dedup_hash(rc->plain_buf);
  		if (memcomp_recomp_dedup(ref, rc, old_handle, old_bytes, hash,
  					 &outcome))
  			return outcome;
 +		/* Dedup-only mode when recomp_enable=0: index existing block and skip LZ4HC. */
-+		if (!READ_ONCE(rc->enabled)) {
++		if (!recomp_on) {
 +			entry = mc16_dedup_alloc();
 +			if (entry) {
 +				mutex_lock(lock);
@@ -85,24 +185,163 @@ index 508ba5cca..92690889d 100644
  	}
  
  	level = READ_ONCE(rc->level);
-@@ -405,8 +429,8 @@ static void memcomp_recomp_workfn(struct work_struct *work)
+ 	if (READ_ONCE(rc->dict_enabled) && rc->hc_dict_tmpl) {
+@@ -308,7 +345,7 @@ static enum mc16_recomp_outcome memcomp_recomp_slot(struct memcomp_ref *ref)
+ 	if (IS_ERR_VALUE(new_handle))
+ 		return MC16_RECOMP_ABORTED;
+ 	zs_obj_write(memcomp_pools[0], new_handle, rc->hc_buf, new_len);
+-	entry = mc16_dedup_active() ? mc16_dedup_alloc() : NULL;
++	entry = dedup_on ? mc16_dedup_alloc() : NULL;
+ 
+ 	mutex_lock(lock);
+ 	if (!mc16_view_locked(ref, &view) || !mc16_flags_valid(*view.flags) ||
+@@ -381,32 +418,40 @@ static void memcomp_recomp_workfn(struct work_struct *work)
+ 		goto out;
+ 
+ 	while (budget && done < MC16_RECOMP_DONE_BUDGET) {
++		if (!memcomp_recomp_active())
++			break;
+ 		nr = memcomp_recomp_select(refs, &budget);
+ 		if (!nr)
+ 			break;
+ 		idle = false;
+ 		for (i = 0; i < nr && done < MC16_RECOMP_DONE_BUDGET; i++) {
+ 			enum mc16_recomp_outcome outcome;
+ 
+ 			outcome = memcomp_recomp_slot(&refs[i]);
+ 			atomic64_inc(&rc->scanned);
+ 			if (outcome == MC16_RECOMP_DONE) {
+ 				atomic64_inc(&rc->recompressed);
+ 				done++;
++			} else if (outcome == MC16_RECOMP_DEDUPED) {
++				done++;
+ 			} else if (outcome == MC16_RECOMP_SKIPPED) {
+ 				atomic64_inc(&rc->skipped);
+ 			} else if (outcome == MC16_RECOMP_ABORTED) {
+ 				atomic64_inc(&rc->aborted);
+ 			}
+ 			if (!(i & 15))
+ 				cond_resched();
+ 		}
+ 		for (i = 0; i < nr; i++)
  			mc16_ref_put(&refs[i]);
  	}
  out:
 -	schedule_delayed_work(&rc->work, idle ? MC16_RECOMP_IDLE_PERIOD :
 -						 MC16_RECOMP_PERIOD);
-+	queue_delayed_work(system_power_efficient_wq, &rc->work,
-+			   idle ? MC16_RECOMP_IDLE_PERIOD : MC16_RECOMP_PERIOD);
++	spin_lock(&memcomp_recomp_lock);
++	if (memcomp_recomp_active())
++		queue_delayed_work(system_power_efficient_wq, &rc->work,
++				   idle ? MC16_RECOMP_IDLE_PERIOD :
++					  MC16_RECOMP_PERIOD);
++	spin_unlock(&memcomp_recomp_lock);
  }
  
  static void memcomp_recomp_start(void)
-@@ -435,7 +459,8 @@ static void memcomp_recomp_start(void)
+@@ -428,14 +473,18 @@ static void memcomp_recomp_start(void)
+ 	memcpy(rc->cont_buf, mc16_lz4_dict, sizeof(mc16_lz4_dict));
+ 	rc->plain_buf = rc->cont_buf + sizeof(mc16_lz4_dict);
+ 	rc->verify_buf = rc->plain_buf + PAGE_SIZE;
+-	memcomp_recomp_dict_refresh(rc->level);
++	memcomp_recomp_dict_refresh(READ_ONCE(rc->level));
+ 	rc->hc_buf = kvmalloc(MEMCOMP_MAX_COMPRESSED_SIZE, GFP_KERNEL);
+ 	if (!rc->hc_buf)
+ 		goto fail;
  	INIT_DELAYED_WORK(&rc->work, memcomp_recomp_workfn);
++	spin_lock(&memcomp_recomp_lock);
  	/* Pairs with the workfn's active() check before it touches any of it. */
  	smp_store_release(&rc->ready, true);
 -	schedule_delayed_work(&rc->work, MC16_RECOMP_PERIOD);
-+	queue_delayed_work(system_power_efficient_wq, &rc->work,
-+			   MC16_RECOMP_PERIOD);
++	if (memcomp_recomp_active())
++		queue_delayed_work(system_power_efficient_wq, &rc->work,
++				   MC16_RECOMP_PERIOD);
++	spin_unlock(&memcomp_recomp_lock);
  	return;
  
  fail:
+@@ -455,30 +504,44 @@ static void memcomp_recomp_start(void)
+ #ifdef CONFIG_SYSFS
+-static void memcomp_recomp_kick(void)
+-{
+-	if (!READ_ONCE(memcomp_recomp.ready))
+-		return;
+-	mod_delayed_work(system_power_efficient_wq, &memcomp_recomp.work, 0);
+-}
++static void memcomp_recomp_kick_locked(void)
++{
++	lockdep_assert_held(&memcomp_recomp_lock);
++	if (!smp_load_acquire(&memcomp_recomp.ready) ||
++	    !static_branch_likely(&memcomp_direct_lz4))
++		return;
++	mod_delayed_work(system_power_efficient_wq, &memcomp_recomp.work, 0);
++}
++
++static void memcomp_recomp_cancel_if_idle_locked(void)
++{
++	lockdep_assert_held(&memcomp_recomp_lock);
++	if (!smp_load_acquire(&memcomp_recomp.ready) || memcomp_recomp_active())
++		return;
++	cancel_delayed_work(&memcomp_recomp.work);
++}
+ 
+ static ssize_t recomp_enable_show(struct kobject *kobj,
+ 				  struct kobj_attribute *attr, char *buf)
+ {
+ 	return sysfs_emit(buf, "%u\n", READ_ONCE(memcomp_recomp.enabled) ? 1 : 0);
+ }
+ 
+ static ssize_t recomp_enable_store(struct kobject *kobj,
+ 				   struct kobj_attribute *attr,
+ 				   const char *buf, size_t count)
+ {
+ 	bool enabled;
+ 	int ret;
+ 
+ 	ret = kstrtobool(buf, &enabled);
+ 	if (ret)
+ 		return ret;
+-	WRITE_ONCE(memcomp_recomp.enabled, enabled);
+-	if (enabled)
+-		memcomp_recomp_kick();
++	spin_lock(&memcomp_recomp_lock);
++	WRITE_ONCE(memcomp_recomp.enabled, enabled);
++	if (enabled)
++		memcomp_recomp_kick_locked();
++	else
++		memcomp_recomp_cancel_if_idle_locked();
++	spin_unlock(&memcomp_recomp_lock);
+ 	return count;
+ }
+ 
+@@ -521,9 +584,11 @@ static ssize_t recomp_dict_enable_store(struct kobject *kobj,
+ 	ret = kstrtobool(buf, &enabled);
+ 	if (ret)
+ 		return ret;
+-	WRITE_ONCE(memcomp_recomp.dict_enabled, enabled);
+-	if (enabled)
+-		memcomp_recomp_kick();
++	spin_lock(&memcomp_recomp_lock);
++	WRITE_ONCE(memcomp_recomp.dict_enabled, enabled);
++	if (enabled && READ_ONCE(memcomp_recomp.enabled))
++		memcomp_recomp_kick_locked();
++	spin_unlock(&memcomp_recomp_lock);
+ 	return count;
+ }
+ 
+@@ -571,9 +636,13 @@ static ssize_t dedup_enable_store(struct kobject *kobj,
+ 	ret = kstrtobool(buf, &enabled);
+ 	if (ret)
+ 		return ret;
+-	WRITE_ONCE(mc16_dedup_enabled, enabled);
+-	if (enabled)
+-		memcomp_recomp_kick();
++	spin_lock(&memcomp_recomp_lock);
++	WRITE_ONCE(mc16_dedup_enabled, enabled);
++	if (enabled)
++		memcomp_recomp_kick_locked();
++	else
++		memcomp_recomp_cancel_if_idle_locked();
++	spin_unlock(&memcomp_recomp_lock);
+ 	return count;
+ }
+ 

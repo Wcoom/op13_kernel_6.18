@@ -624,7 +624,7 @@ index 6d1c9e9a2..0aa0ebfcf 100644
  {
  }
 diff --git a/include/linux/swap.h b/include/linux/swap.h
-index 3dc44dd47..4d026671d 100644
+index 316b36ed7..5404bae0d 100644
 --- a/include/linux/swap.h
 +++ b/include/linux/swap.h
 @@ -54,7 +54,8 @@ static inline int current_is_kswapd(void)
@@ -661,7 +661,7 @@ index 3dc44dd47..4d026671d 100644
  	SWP_PTE_MARKER_NUM)
  
  /*
-@@ -278,6 +287,40 @@ struct swap_info_struct {
+@@ -280,6 +289,40 @@ struct swap_info_struct {
  	const struct swap_ops *ops;
  };
  
@@ -15631,7 +15631,7 @@ index d4520a978..0809d3418 100644
  	if (src_private)
  		folio_attach_private(dst, folio_detach_private(src));
 diff --git a/mm/page_io.c b/mm/page_io.c
-index 9f5f95280..bb652dfb3 100644
+index 628f4fd58..369f1ac3e 100644
 --- a/mm/page_io.c
 +++ b/mm/page_io.c
 @@ -449,6 +449,36 @@ static bool swap_read_folio_zeromap(struct folio *folio)
@@ -16064,7 +16064,7 @@ index 10e8eca9e..9ef26010f 100644
  void swap_write_submit(struct swap_io_ctx *ctx);
  int swap_writeout(struct swap_io_ctx *ctx, struct folio *folio);
 diff --git a/mm/swapfile.c b/mm/swapfile.c
-index a33a33632..64f1cf968 100644
+index ed648c18a..ad519096f 100644
 --- a/mm/swapfile.c
 +++ b/mm/swapfile.c
 @@ -42,6 +42,7 @@
@@ -16075,7 +16075,7 @@ index a33a33632..64f1cf968 100644
  
  #include <asm/tlbflush.h>
  #include <linux/leafops.h>
-@@ -1384,9 +1385,32 @@ static void swap_range_alloc(struct swap_info_struct *si,
+@@ -1385,9 +1386,32 @@ static void swap_range_alloc(struct swap_info_struct *si,
  	atomic_long_sub(nr_entries, &nr_swap_pages);
  }
  
@@ -16108,7 +16108,7 @@ index a33a33632..64f1cf968 100644
  	unsigned long end = offset + nr_entries - 1;
  	void (*swap_slot_free_notify)(struct block_device *, unsigned long);
  	unsigned int i;
-@@ -1405,6 +1429,9 @@ static void swap_range_free(struct swap_info_struct *si, unsigned long offset,
+@@ -1406,6 +1430,9 @@ static void swap_range_free(struct swap_info_struct *si, unsigned long offset,
  			swap_slot_free_notify(si->bdev, offset);
  		offset++;
  	}
@@ -16118,7 +16118,7 @@ index a33a33632..64f1cf968 100644
  
  	/*
  	 * Make sure that try_to_unuse() observes si->inuse_pages reaching 0
-@@ -2198,6 +2225,11 @@ void swap_put_entries_direct(swp_entry_t entry, int nr)
+@@ -2199,6 +2226,11 @@ void swap_put_entries_direct(swp_entry_t entry, int nr)
  	unsigned long offset, cluster_end;
  	struct swap_info_struct *si;
  
@@ -16130,7 +16130,7 @@ index a33a33632..64f1cf968 100644
  	si = get_swap_device(entry);
  	if (WARN_ON_ONCE(!si))
  		return;
-@@ -3272,6 +3304,9 @@ SYSCALL_DEFINE1(swapoff, const char __user *, specialfile)
+@@ -3273,6 +3305,9 @@ SYSCALL_DEFINE1(swapoff, const char __user *, specialfile)
  	mutex_unlock(&swapon_mutex);
  	kfree(p->global_cluster);
  	p->global_cluster = NULL;
@@ -16140,7 +16140,7 @@ index a33a33632..64f1cf968 100644
  	free_swap_cluster_info(cluster_info, maxpages);
  
  	inode = mapping->host;
-@@ -3810,6 +3845,13 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
+@@ -3811,6 +3846,13 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
  	if (error)
  		goto bad_swap_unlock_inode;
  
@@ -16154,7 +16154,7 @@ index a33a33632..64f1cf968 100644
  	if (si->bdev && bdev_stable_writes(si->bdev))
  		si->flags |= SWP_STABLE_WRITES;
  
-@@ -3911,6 +3953,9 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
+@@ -3914,6 +3956,9 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
  	destroy_swap_extents(si, swap_file);
  	free_swap_cluster_info(si->cluster_info, si->max);
  	si->cluster_info = NULL;
@@ -17103,7 +17103,7 @@ index e775b1437..ae18865a0 100644
  	/*
  	 * Check if the pfmemalloc reserves are ok by finding the first node
 diff --git a/mm/workingset.c b/mm/workingset.c
-index c0cfeeed8..b2a0f27f1 100644
+index eaeef1ccb..1435fbf20 100644
 --- a/mm/workingset.c
 +++ b/mm/workingset.c
 @@ -454,7 +454,12 @@ void workingset_age_nonresident(struct lruvec *lruvec, unsigned long nr_pages)

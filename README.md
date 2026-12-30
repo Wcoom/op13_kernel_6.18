@@ -1,75 +1,58 @@
-# OnePlus 13 (SM8750 / PJZ110) · Linux 7.3.11 ACK 定制内核
+# 一加 13（SM8750 / PJZ110）· Linux 7.3.11 ACK 定制内核
 
-基于 [UserCrazyLove/op13_kernel_7.3](https://github.com/UserCrazyLove/op13_kernel_7.3)（`v7.3.11-bushi.love-r4`）下游移植并定制的一加 13（`SM8750 / PJZ110`）**Android Common Kernel 7.3.11** 纯净内核仓库。
+本仓库基于 [UserCrazyLove/op13_kernel_7.3](https://github.com/UserCrazyLove/op13_kernel_7.3) 的 `v7.3.11-bushi.love-r5-fix2`（`281acb7`），合入 `android18-7.3` 截至 `af63e347589d` 的 11 笔 ACK 提交。发布内核版本字符串仍为 `7.3.11-bushi.love`。
 
-## 定制变更与核心特性
+## 源码基线
 
-1. **最新 7.3 ACK 基线合并**
-   - 在 `android18-7.3-lts`（`eeb97cbfb6`）+ Linux 稳定版 `v7.3.11`（`5e357b17c0`）三方合并基础上，通过 `scripts/prepare_gki_7311.sh` 额外合入上游 `android18-7.3`（`a382fd8665`）最新 5 笔 ACK 提交（含 pKVM MMIO fallback、`count_shadow_nodes` hook、`SWP_SYNCHRONOUS_IO` 读写拆分、`swapon()` vendor hook 等）。
-   - 使用 LLVM/Clang 22.1.8 + LLD + Rust 1.98.1 构建，保留原生 **Rust Binder**、**Rust Ashmem**、**KernelSU (32778)**、**NoMount**、**PTShare**、**EEVDF + BORE 7.0.6**、**AutoFDO**、**8 个一加/WALT/HMBird II 调度模块**与 **HANS (`oplus_sys_hans.ko`)**。
-2. **`memcomp` ZSTD + Swap 冷页换出模式（`scripts/ack-7311-op13-memcomp-swap.patch`）**
-   - 启用 `CONFIG_SWAP=y`、`CONFIG_MEMCOMP=y`、`CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"`、`CONFIG_ZSMALLOC=y`、`CONFIG_CRYPTO_ZSTD=y`，关闭 `CONFIG_ZRAM` 与 `CONFIG_ZSWAP`。
-   - 移植并适配 `nakixii/memcomp` `v1-0007` 冷页换出（writeback to real swap）至 Linux 7.3 交换槽位与异步 I/O 接口（`folio_alloc_swap` / `folio_dup_swap` / `swap_io_ctx` / `swap_read_folio_memcomp` / `zs_obj_read_begin`），支持内存压力下将 `memcomp` 冷压缩页写回真实 swap 设备并在缺页时回读。
-3. **纯内核空间自动开启 ColorOS 双层加密 Swap（`scripts/ack-7311-op13-autoswap.patch`）**
-   - 启用 `CONFIG_OP13_AUTOSWAP=y`，无需任何用户态脚本、Magisk/KernelSU 模块或 `init.rc` 改动，由内核 `op13_autoswap` 线程在 ColorOS 完成开机加密准备后纯内核态自动激活双层 Swap（默认共 `13 GiB`）：
-     - **高优先级层（`prio=100`，`1 GiB`）**：自动格式化并挂载 ColorOS 专用硬件内联加密块设备 `/dev/block/mapper/hybridswap_crypto`（基于 `sda13` `PARTNAME=hybridswap` 的 `dm-default-key` `aes-xts-plain64`，启用 `SWAP_FLAG_DISCARD`）。
-     - **低优先级层（`prio=10`，默认 `12 GiB / 12288 MiB`）**：在 ColorOS 每次开机自动重建的 `per_boot_ref` 加密目录 `/data/nandswap/swapfile` 中，纯内核态执行 F2FS `FI_PIN_FILE` 钉住块区、256 MiB 分块 `fallocate` 预分配、4 KiB `LO_FLAGS_DIRECT_IO` 直通 `loop` 绑定与 `swapon`（禁用 loop discard 以避免对 F2FS pinned 区间打洞；当 `/data` 剩余空间低于阈值时自动降档至 `8 GiB / 4 GiB` 或安全跳过）。
-   - 支持通过 `/sys/module/op13_autoswap/parameters/` 查看实时状态（`part_active`、`file_active`、`active_file_mb`、`loop_idx`）或通过内核 cmdline（`op13_autoswap.file_mb=` 等）调整参数。
-4. **默认内置 BBRv3 + FQ + FQ Guard（`scripts/ack-7311-op13-fq-guard.patch`）**
-   - `CONFIG_TCP_CONG_BBR=y`、`CONFIG_DEFAULT_BBR=y`、`CONFIG_DEFAULT_TCP_CONG="bbr"`（内置默认，关闭 `DEFAULT_CUBIC`）。
-   - `CONFIG_NET_SCH_FQ=y`、`CONFIG_NET_SCH_DEFAULT=y`、`CONFIG_DEFAULT_FQ=y`、`CONFIG_DEFAULT_NET_SCH="fq"`。
-   - 从 [Wcoom/oneplus_sm8750_kernel](https://github.com/Wcoom/oneplus_sm8750_kernel) 引入 `net/sched/fq_guard.c` 并适配 Linux 7.3（`qdisc_create_by_kind`、`dev_deactivate(dev, false)`、`new->depth = 0`），启用 `CONFIG_NET_SCH_FQ_GUARD=y`，防止用户态队列规则配置把默认 `fq` qdisc 替换掉而导致 BBRv3 pacing 失效。
-5. **移除恒压快充、A1 2800mV 与 `bushi_addon` 附加模块**
-   - 完全移除 `cvchg`（恒压快充）、`uvctl`（默认 A1 2800mV 电池解容）、`bushi_power` 与 `bushi_addon-v1.0.0-7.3.11-bushi.love.zip` 及其全部构建/校验脚本，仅输出纯净内核镜像与 AnyKernel3 刷机包。
+`scripts/prepare_gki_7311.sh` 将 `android18-7.3-lts`（`eeb97cbfb6`）与 Linux `v7.3.11`（`5e357b17c0`）合并，应用已审阅的冲突修复和 interconnect debugfs 修复，再按以下顺序移植 ACK 提交。
 
----
+| 批次 | 变更 | 应用后的 `HEAD^{tree}` |
+| --- | --- | --- |
+| 前 5 笔，至 `a382fd8665` | pKVM MMIO 回退、Pixel 符号表、`count_shadow_nodes` 钩子、同步 swap 读写标志拆分、`swapon()` 钩子 | `bd74e0225639a48df0bbb7dd7ce2ca0e0818f0c9` |
+| 新增 6 笔，至 `af63e3475` | 多个固件搜索路径、rwsem 读锁尝试失败、空闲负载均衡 CPU 选择、kvmalloc 标志、slab 页分配和 nanosleep 钩子 | `4788aa775571eec24e297525193cf89fd848d262` |
 
-## 核心补丁索引
+第二行是应用设备补丁前的 `src/common` 基线。默认的 `scripts/prepare_op13_gki_7311.sh` 在独立的 `src/common-test4-mc` 工作树中依次应用 21 个补丁，保留本地改动供构建使用。
 
-- **GKI 核心补丁（`scripts/ack-7311-*.patch`）**：
-  - `ack-7311-merge.patch` / `ack-7311-icc.patch`：ACK 7.3 与 Linux `v7.3.11` 合并消解及 `interconnect` debugfs 修复。
-  - `ack-7311-op13-boot.patch` / `ack-7311-op13-nvmem.patch` / `ack-7311-op13-ucsi.patch`：OP13 启动适配、NVMEM 畸形 DT cell 容错与 UCSI 快充握手修复。
-  - `ack-7311-op13-memcomp.patch` / `ack-7311-op13-memcomp-fix.patch` / `ack-7311-op13-memcomp-swap.patch` / `ack-7311-op13-autoswap.patch`：`memcomp` 核心、dedup/recomp 修复、ZSTD + swap 冷页写回 7.3 移植与纯内核态 ColorOS 双层加密 Swap 自动开启。
-  - `ack-7311-op13-bbr3.patch` / `ack-7311-op13-fq-guard.patch`：BBRv3 与 Linux 7.3 适配版 FQ Guard。
-  - `ack-7311-op13-ksu.patch` / `ack-7311-op13-nomount.patch` / `ack-7311-op13-bore.patch` / `ack-7311-op13-rust-binder.patch` / `ack-7311-op13-f2fs-ptshare.patch` / `ack-7311-op13-mm-arm64-backports.patch` / `ack-7311-op13-fs-gpio-fixes.patch` / `ack-7311-op13-modload-order.patch` / `ack-7311-op13-autofdo.patch` / `ack-7311-op13-ptshare.patch` / `ack-7311-op13-hans.patch` / `ack-7311-op13-sched.patch`。
-- **SM8750 / OPLUS 树外驱动补丁**：
-  - `soc-7311.patch`、`media-7311.patch`、`media-7311-drm.patch`、`media-7311-r3.patch`、`vendor-7311.patch`、`audcam-7311.patch`、`sched-7311.patch`。
+## 上游修复与本地配置
 
----
+- **调度与 Binder**。保留 EEVDF + BORE 7.0.6、WALT、HMBird II、FrameBoost、SchedAssist 和 HANS。Rust Binder 支持异步事务 UX 继承与撤销。WALT 复用 ACK 的 `android_rvh_find_new_ilb` 钩子，在筛选空闲 CPU 和 housekeeping 掩码后调用一次。
+- **驱动与模块加载**。合入 SCMI 收发长度和协议版本、Memlat 采样与 CPUCP 回退、UART 初始化和设备同步修复。模块加载时识别已注册的内置同名模块，`/k618_umh` 获得真实的文件模块加载错误码。可用 `python3 scripts/report_modload_7311.py dmesg.txt` 分析保存的启动日志。
+- **内存压缩与写回**。启用 `CONFIG_SWAP=y`、`CONFIG_MEMCOMP=y`、`CONFIG_ZSMALLOC=y`、`CONFIG_CRYPTO_ZSTD=y`，关闭 ZRAM 和 ZSWAP。默认 `CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"`，内置算法可用时在内核初始化阶段立即启用。可通过 `memcomp.compressor=` 覆盖。直接 LZ4 路径包含 r5-fix2 的去重哈希、引用计数与重压缩工作队列修复。移植自 `nakixii/memcomp` 的冷页写回支持在内存压力下将符合条件的压缩页写入真实 swap 设备，缺页时再回读。
+- **ColorOS 双层加密 swap**。启用 `CONFIG_OP13_AUTOSWAP=y`。内核会格式化并启用专用映射设备 `/dev/block/mapper/hybridswap_crypto`（优先级 100，约 1 GiB），并通过 F2FS 固定区间和直接 I/O loop 设备启用 `/data/nandswap/swapfile`（优先级 10，默认 12 GiB）。空间不足时文件层降至 8 或 4 GiB，或跳过。可在 `/sys/module/op13_autoswap/parameters/` 查看状态，使用 `op13_autoswap.file_mb=` 调整文件大小。
+- **网络**。内置 BBRv3 和 FQ，默认 `CONFIG_DEFAULT_TCP_CONG="bbr"`、`CONFIG_DEFAULT_NET_SCH="fq"`。启用 `CONFIG_NET_SCH_FQ_GUARD=y` 以保持 FQ 队列和 BBRv3 pacing。
+- **构建**。使用 LLVM/Clang 22、LLD 和 Rust 1.98.1，保留 Rust Ashmem、KernelSU 32778、NoMount、PTShare、AutoFDO 和模块版本检查。
 
-## 构建与校验流程
+## 准备与验证
 
-1. **拉取锁定源码与准备 7.3.11 GKI 源码树**：
-   ```bash
-   bash scripts/fetch.sh
-   bash scripts/prepare_gki_7311.sh          # 合并 ACK 7.3 最新提交 + Linux v7.3.11 -> src/common
-   bash scripts/prepare_op13_gki_7311.sh     # 按序应用全部 OP13 补丁（含 memcomp-swap、autoswap 与 fq-guard）-> src/common-test4-mc
-   ```
-2. **全量构建与打包**（准备好 `port/{soc,media,vendor,audcam}` 后）：
-   ```bash
-   bash scripts/build_release_7311.sh
-   ```
-   依次完成：
-   - 构建并校验 `7.3.11-bushi.love` 内核与 GKI 签名模块（`verify_gki_7311.py`）。
-   - 分阶段编译、签名并校验 408 个外部驱动：`test_soc_7311.sh`（249）→ `test_media_7311.sh`（36）→ `test_vendor_7311.sh`（59）→ `test_audcam_7311.sh`（64）。
-   - 编译并校验 8 个调度模块（`build_sched_7311.sh`）与 `oplus_sys_hans.ko`（`build_hans_7311.sh`）。
-   - 执行全量严格 CRC 校验（`k618_stage_crc.py --strict`，536 模块 / 30,457 项版本化符号导入 0 差异）与最终 `Image` 重链（内置 KernelSU + NoMount + ZSTD initramfs）。
-   - 打包并验证 `boot-fasttest.img`、`boot-full.img`（96 MiB + AVB SHA256_RSA4096）与 `AnyKernel3-OP13-7.3.11-bushi.love.zip`（`test_ak3.sh`）。
-3. **语法与补丁自检**：
-   ```bash
-   bash scripts/check_sources.sh
-   ```
+在独立的 7.3.11 检出目录中运行，确保 `src/common` 与 `src/common-test4-mc` 尚不存在。已有工作树请先保存改动。`scripts/fetch.sh` 会把 6.18 参考内核放在同名的 `src/common`，需要用它准备外部依赖时请在另一检出目录中运行。
 
----
+```bash
+bash scripts/prepare_gki_7311.sh
+git -C src/common rev-parse 'HEAD^{tree}'
+bash scripts/prepare_op13_gki_7311.sh
+bash scripts/check_sources.sh
+```
 
-## 交付产物（`out/boot-release/`）
+- 补丁的实际顺序见 [设备源码准备脚本](scripts/prepare_op13_gki_7311.sh)。内存相关补丁按 `memcomp`、`memcomp-fix`、`memcomp-swap` 的顺序应用，`autoswap` 位于调度补丁之后。
+- [源码自检脚本](scripts/check_sources.sh) 检查 Shell 和 Python 语法、源码锁定清单及补丁格式。补丁能否应用到具体源码树由准备脚本验证。
 
-| 文件 | 说明 |
+## 构建与产物
+
+发布构建需要 [锁定版本](configs/sources.lock) 的外部源码（含 `src/KernelSU-LKM`、`src/nomount`、`src/mods8750`、`src/msm8750`、`src/hmbird`）、`port/{soc,media,vendor,audcam}`、打包工具以及已准备的 `out/gki-7311-release/.config` 和 `Kconfig.pjz110`。树外驱动测试脚本优先使用仓库内的 `port/`，也兼容相邻的 `../port/`。
+
+```bash
+bash scripts/build_release_7311.sh
+```
+
+发布脚本检查配置，构建 GKI 和签名模块，依次处理 SoC、Media、Vendor、Audcam、8 个调度模块和 HANS。通过严格的模块 CRC 校验后，脚本将 KernelSU、NoMount 和 ZSTD initramfs 链入最终镜像，打包并校验 AnyKernel3。输出位于 `out/boot-release/`。
+
+| 文件 | 用途 |
 | --- | --- |
-| `AnyKernel3-OP13-7.3.11-bushi.love.zip` | 纯净 AK3 刷机包（内置生产 cmdline 与 ZSTD initramfs 536 模块驱动层，保留原 `boot` header 与 AVB footer） |
-| `boot-fasttest.img` | 未填充 header v4 临时启动镜像（仅用于 `fastboot boot` 临时测试，不改动分区） |
-| `boot-full.img` | 96 MiB 完整 header v4 `boot` 分区镜像（含原厂匹配 AVB 测试签名 footer） |
-| `SHA256SUMS` | 交付产物的 SHA-256 校验表 |
+| `AnyKernel3-OP13-7.3.11-bushi.love.zip` | 刷机包。重打包时清除旧 boot header 中针对高通串口初始化的黑名单参数 |
+| `boot-fasttest.img` | 未填充的 header v4 临时启动镜像，供 `fastboot boot` 测试 |
+| `boot-full.img` | 96 MiB 的 header v4 镜像，包含使用测试密钥生成的 AVB SHA256_RSA4096 footer |
+
+临时启动也会运行自动 swap 逻辑。测试前请确认固件的加密设备映射和文件系统布局与目标机型一致。
 
 ## 来源与许可
 

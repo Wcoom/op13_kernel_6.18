@@ -58,7 +58,7 @@ sha256sum "$profile" > "$O/autofdo.sha256"
 GKI_MAKE=("${KMAKE[@]}" "CLANG_AUTOFDO_PROFILE=$profile")
 
 check_release_config() {
-    for opt in SWAP OP13_AUTOSWAP MEMCOMP CRYPTO_ZSTD ZSMALLOC \
+    for opt in SWAP OP13_AUTOSWAP MEMCOMP CRYPTO_LZ4 CRYPTO_LZ4HC CRYPTO_ZSTD ZSMALLOC \
                TCP_CONG_BBR DEFAULT_BBR NET_SCH_FQ NET_SCH_DEFAULT DEFAULT_FQ NET_SCH_FQ_GUARD \
                PTSHARE PER_VMA_LOCK SPLIT_PTE_PTLOCKS AUTOFDO_CLANG SCHED_BORE \
                SCHED_CLASS_EXT ANDROID_BINDER_IPC_RUST ANDROID_VENDOR_HOOKS \
@@ -130,7 +130,7 @@ AUDCAM_WORK=$(sed -n 's/^Audcam work: //p' "$ROOT/out/release-audcam.log" | tail
 MOD_SRC=$AUDCAM_WORK/stage/lib/modules/$REL
 
 # 3. Build helpers & stage module layer
-PROD_CMDLINE="op13_modload_tolerate=1 driver_async_probe=synaptics_tcm_spi,synaptics_tcm_hbp oplus_bsp_synaptics_tcm2.async_probe=1 msm_drm.k618_bl_level=1433 printk.devkmsg=on log_buf_len=16M sysctl.kernel.panic_on_oops=0 panic=5 initcall_blacklist=qcom_geni_serial_init android_arch_task_struct_size=512 sched_proxy_exec=0 erofs.reserved_pages=64 restrict_cma_redirect=false sysctl.kernel.sched_util_clamp_min_rt_default=0 fw_devlink=on"
+PROD_CMDLINE="op13_modload_tolerate=1 driver_async_probe=synaptics_tcm_spi,synaptics_tcm_hbp oplus_bsp_synaptics_tcm2.async_probe=1 msm_drm.k618_bl_level=1433 printk.devkmsg=on log_buf_len=16M sysctl.kernel.panic_on_oops=0 panic=5 android_arch_task_struct_size=512 sched_proxy_exec=0 erofs.reserved_pages=64 restrict_cma_redirect=false sysctl.kernel.sched_util_clamp_min_rt_default=0 fw_devlink=on"
 
 rm -rf "$B" && mkdir -p "$T/rd/lib/modules" "$T/mods/lib/modules/$REL/kernel" "$B/helpers" "$B/tango32"
 cp "$ROOT/modules/k618_load.c" "$B/helpers/"

@@ -1028,7 +1028,7 @@ index f4aa5140c..fbde778be 100644
  	P(se.avg.runnable_sum);
  	P(se.avg.util_sum);
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 0e8315372..3dd9ffd3f 100644
+index 4c1a9c687..a40f61e05 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
 @@ -65,6 +65,10 @@
@@ -1408,7 +1408,7 @@ index 0e8315372..3dd9ffd3f 100644
  	/*
  	 * Tell update_rq_clock() that we've just updated,
  	 * so we don't do microscopic update in schedule()
-@@ -15680,6 +15852,9 @@ static void switched_to_fair(struct rq *rq, struct task_struct *p)
+@@ -15685,6 +15857,9 @@ static void switched_to_fair(struct rq *rq, struct task_struct *p)
  	WARN_ON_ONCE(p->se.sched_delayed);
  
  	attach_task_cfs_rq(p);

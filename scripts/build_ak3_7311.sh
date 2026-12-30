@@ -73,6 +73,37 @@ if ! grep -qE 'Linux version (6\.18|7\.3)\.' \$BOOTIMG 2>/dev/null; then
         fi;
     done;
 fi;
+if [ -f "\$SPLITIMG/header" ]; then
+    hdr_changed=0;
+    hdr_new="";
+    while IFS= read -r hdr_line || [ -n "\$hdr_line" ]; do
+        case "\$hdr_line" in
+            cmdline=*)
+                set -f;
+                for hdr_tok in \${hdr_line#cmdline=}; do
+                    if [ "\$hdr_tok" = "initcall_blacklist=qcom_geni_serial_init" ]; then
+                        hdr_changed=1;
+                    else
+                        hdr_new="\${hdr_new:+\$hdr_new }\$hdr_tok";
+                    fi;
+                done;
+                set +f;
+                break;
+                ;;
+        esac;
+    done < "\$SPLITIMG/header";
+    if [ "\$hdr_changed" = 1 ]; then
+        (while IFS= read -r hdr_line || [ -n "\$hdr_line" ]; do
+            case "\$hdr_line" in
+                cmdline=*) printf 'cmdline=%s\n' "\$hdr_new" || exit 1 ;;
+                *) printf '%s\n' "\$hdr_line" || exit 1 ;;
+            esac;
+        done) < "\$SPLITIMG/header" > "\$SPLITIMG/header.tmp" &&
+            mv -f "\$SPLITIMG/header.tmp" "\$SPLITIMG/header" ||
+            { rm -f "\$SPLITIMG/header.tmp"; abort "Failed to update boot header. Aborting..."; };
+        ui_print "Removed stale initcall_blacklist=qcom_geni_serial_init from boot header";
+    fi;
+fi;
 flash_boot;
 EOF
 

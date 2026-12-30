@@ -54,7 +54,7 @@ index 8d6ba2eac..b87f3c25a 100644
  				       unsigned long *token)
  {
 diff --git a/mm/Kconfig b/mm/Kconfig
-index e1d92fbad..4c60e712f 100644
+index a8d84ee55..b795f0a5b 100644
 --- a/mm/Kconfig
 +++ b/mm/Kconfig
 @@ -125,8 +125,9 @@ config ZSWAP_COMPRESSOR_DEFAULT
@@ -2729,10 +2729,10 @@ index ad519096f..1f607f6f0 100644
  	mmget(prev_mm);
  
 diff --git a/mm/vmscan.c b/mm/vmscan.c
-index a57141eae..12d1f23b2 100644
+index ae18865a0..e0b71524d 100644
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
-@@ -6809,19 +6809,91 @@ static void shrink_node_memcgs(pg_data_t *pgdat, struct scan_control *sc)
+@@ -6799,19 +6799,91 @@ static void shrink_node_memcgs(pg_data_t *pgdat, struct scan_control *sc)
  	} while ((memcg = mem_cgroup_iter(target_memcg, memcg, partial)));
  }
  
@@ -2826,7 +2826,7 @@ index a57141eae..12d1f23b2 100644
  	}
  
  	target_lruvec = mem_cgroup_lruvec(sc->target_mem_cgroup, pgdat);
-@@ -6920,6 +6992,11 @@ static void shrink_node(pg_data_t *pgdat, struct scan_control *sc)
+@@ -6910,6 +6982,11 @@ static void shrink_node(pg_data_t *pgdat, struct scan_control *sc)
  		kswapd_try_clear_hopeless(pgdat, sc->order, sc->reclaim_idx);
  	else if (sc->cache_trim_mode)
  		sc->cache_trim_mode_failed = 1;

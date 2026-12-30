@@ -41,12 +41,24 @@ git merge --ff-only "$commit" --quiet
 # Upstream 493daf5bf2b9 fixes the writable debugfs client enabled by ACK.
 git -c user.name=op13-local -c user.email=op13@localhost am --committer-date-is-author-date ../../scripts/ack-7311-icc.patch
 test "$(git rev-parse HEAD^{tree})" = 02acd9f48d89ea3de6ece4e01214f010626d5622
-# Merge the 5 commits on android18-7.3 ahead of android18-7.3-lts (a382fd8665):
-# pkvm MMIO fallback fix, pixel symbol list, count_shadow_nodes hook,
-# SWP_SYNCHRONOUS_IO read/write split, and swapon() vendor hook.
-ack_latest=a382fd8665382458f59ac1c6ab4bc77c881d5930
+# Fetch the eleven android18-7.3 commits and the first one's parent.
+# Keep the original five-commit tree as an intermediate checkpoint.
+ack_latest=af63e347589d2845d9db5a2775388cdc966b2a12
 git fetch --depth=12 --no-tags origin "$ack_latest:refs/heads/ack-7.3-latest"
 git -c user.name=op13-local -c user.email=op13@localhost cherry-pick \
-    0728f378db a6b4fa16ef d636a8a8f9 e840d93fc1 a382fd8665
+    0728f378db9f55091010ca4d7960ee8040752a65 \
+    a6b4fa16ef986108aded7a4cef04573835b680c1 \
+    d636a8a8f91ed4b06def84ca9352223a0113a79b \
+    e840d93fc1152ed21d67d534905d8659bd2182fb \
+    a382fd8665382458f59ac1c6ab4bc77c881d5930
 test "$(git rev-parse HEAD^{tree})" = bd74e0225639a48df0bbb7dd7ce2ca0e0818f0c9
+# Firmware paths, rwsem trylock, idle balancing, kvmalloc, slab and nanosleep.
+git -c user.name=op13-local -c user.email=op13@localhost cherry-pick \
+    a4e36ef34ef99b899c42379f9ac3dae17bd37329 \
+    5ec087b5755c985a631f61425f24168ff812450f \
+    0502fec0a7fd652769b41a585431c4c8f4fece2b \
+    7477ed2954e7b1958868b4f6428ae4358aeff0f7 \
+    34bbe022ab9238fcd429da558a73b7db792dae21 \
+    "$ack_latest"
+test "$(git rev-parse HEAD^{tree})" = 4788aa775571eec24e297525193cf89fd848d262
 git show -s --format='%H %T %s'

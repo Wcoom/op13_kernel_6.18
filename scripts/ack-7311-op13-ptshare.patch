@@ -1606,7 +1606,7 @@ diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
 diff --git a/mm/Kconfig b/mm/Kconfig
 --- a/mm/Kconfig
 +++ b/mm/Kconfig
-@@ -1561,6 +1561,21 @@
+@@ -1563,6 +1563,21 @@
  
  	  Note: now only empty user PTE page table pages will be reclaimed.
  

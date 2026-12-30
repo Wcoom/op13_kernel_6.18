@@ -31,7 +31,7 @@ test -d "$MOD_SRC/updates" && test -d "$MOD_SRC/kernel"
 
 RAMOOPS_ADDR=${RAMOOPS_ADDR:-0xdffdbf000}
 RAMOOPS="op13_ramoops=0x240000@${RAMOOPS_ADDR} ramoops.mem_address=${RAMOOPS_ADDR} ramoops.mem_size=0x240000 ramoops.console_size=0x40000 ramoops.pmsg_size=0x200000 ramoops.record_size=0 ramoops.ftrace_size=0 ramoops.mem_type=0 ramoops.ecc=0 loglevel=7 ramoops.console_pin=98304"
-BASE="printk.devkmsg=on log_buf_len=16M sysctl.kernel.panic_on_oops=0 panic=5 initcall_blacklist=qcom_geni_serial_init android_arch_task_struct_size=512 sched_proxy_exec=0 erofs.reserved_pages=64 restrict_cma_redirect=false sysctl.kernel.sched_util_clamp_min_rt_default=0 fw_devlink=on"
+BASE="printk.devkmsg=on log_buf_len=16M sysctl.kernel.panic_on_oops=0 panic=5 android_arch_task_struct_size=512 sched_proxy_exec=0 erofs.reserved_pages=64 restrict_cma_redirect=false sysctl.kernel.sched_util_clamp_min_rt_default=0 fw_devlink=on"
 [ "$LOGGER" = 1 ] && BASE="$BASE $RAMOOPS"
 FULL="op13_modload_tolerate=1 driver_async_probe=synaptics_tcm_spi,synaptics_tcm_hbp oplus_bsp_synaptics_tcm2.async_probe=1 msm_drm.k618_bl_level=1433 $BASE"
 [ "$LOGGER" = 1 ] && FULL="op13_deadline=60 op13_hold_reboot=1 $FULL panic=0"
@@ -179,9 +179,8 @@ python3 "$ROOT/tools/mkbootimg/mkbootimg.py" --header_version 4 --kernel "$B/Ima
 echo "build_bootimg_7311: diag-nolayer.img $(stat -c %s "$B/diag-nolayer.img") bytes"
 
 BOOT_PART=$((96 * 1024 * 1024))
-GKI_CMDLINE=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$O/.config")
-GKI_CMDLINE=${GKI_CMDLINE%" $CMDLINE"}
-[[ "$GKI_CMDLINE" == *kvm-arm.mode=protected*bootconfig* ]] \
+GKI_CMDLINE=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$C/arch/arm64/configs/gki_defconfig")
+[[ "$GKI_CMDLINE" == *console=ttynull*kvm-arm.mode=protected*bootconfig* ]] \
     || { echo "build_bootimg_7311: gki_defconfig CMDLINE missing: $GKI_CMDLINE"; exit 1; }
 
 restore_cfg() {

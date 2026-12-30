@@ -54,10 +54,32 @@ diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
  	parse_early_param();
  
  	dynamic_scs_init();
+diff --git a/drivers/android/binder/allocation.rs b/drivers/android/binder/allocation.rs
+--- a/drivers/android/binder/allocation.rs
++++ b/drivers/android/binder/allocation.rs
+@@ -39,6 +39,8 @@
+     /// This is used to serialize oneway transaction on the same node. Binder guarantees that
+     /// oneway transactions to the same node are delivered sequentially in the order they are sent.
+     pub(crate) oneway_node: Option<DArc<Node>>,
++    /// The buffer may be freed by a different thread, even after the receiver exits.
++    pub(crate) async_receiver: Option<ARef<kernel::task::Task>>,
+     /// Zero the data in the buffer on free.
+     pub(crate) clear_on_free: bool,
+     /// List of files embedded in this transaction.
+@@ -262,6 +264,9 @@
+         }
+ 
+         if let Some(mut info) = self.allocation_info.take() {
++            if let Some(receiver) = info.async_receiver.take() {
++                crate::trace::set_async_ux(&receiver, self.debug_id, false);
++            }
+             if let Some(oneway_node) = info.oneway_node.as_ref() {
+                 oneway_node.pending_oneway_finished();
+             }
 diff --git a/drivers/android/binder/rust_binder_events.c b/drivers/android/binder/rust_binder_events.c
 --- a/drivers/android/binder/rust_binder_events.c
 +++ b/drivers/android/binder/rust_binder_events.c
-@@ -59,6 +59,25 @@
+@@ -59,6 +59,43 @@
  	"BR_CLEAR_FREEZE_NOTIFICATION_DONE",
  };
  
@@ -66,6 +88,8 @@ diff --git a/drivers/android/binder/rust_binder_events.c b/drivers/android/binde
 +
 +int op13_binder_receive(struct task_struct *from);
 +void op13_binder_restore(int saved);
++bool op13_binder_async_enabled(void);
++bool op13_binder_async_set(struct task_struct *task, unsigned long id, bool start);
 +
 +int op13_binder_receive(struct task_struct *from)
 +{
@@ -80,13 +104,76 @@ diff --git a/drivers/android/binder/rust_binder_events.c b/drivers/android/binde
 +	trace_android_vh_op13_binder_restore(saved);
 +}
 +
++bool op13_binder_async_enabled(void)
++{
++	bool enabled = false;
++
++	trace_android_vh_op13_binder_async_enabled(&enabled);
++	return enabled;
++}
++
++bool op13_binder_async_set(struct task_struct *task, unsigned long id, bool start)
++{
++	bool active = false;
++
++	trace_android_vh_op13_binder_async_set(task, id, start, &active);
++	return active;
++}
++
  #define CREATE_TRACE_POINTS
  #define CREATE_RUST_TRACE_POINTS
  #include "rust_binder_events.h"
 diff --git a/drivers/android/binder/thread.rs b/drivers/android/binder/thread.rs
 --- a/drivers/android/binder/thread.rs
 +++ b/drivers/android/binder/thread.rs
-@@ -1558,6 +1558,7 @@
+@@ -444,6 +444,7 @@
+     pub(crate) id: i32,
+     pub(crate) process: Arc<Process>,
+     pub(crate) task: ARef<Task>,
++    async_ux_id: Atomic<usize>,
+     #[pin]
+     inner: SpinLock<InnerThread>,
+     #[pin]
+@@ -484,6 +485,7 @@
+                 id,
+                 process,
+                 task: ARef::from(&**kernel::current!()),
++                async_ux_id: Atomic::new(0),
+                 inner <- kernel::new_spinlock!(inner, "Thread::inner"),
+                 prio_lock <- kernel::new_spinlock!(prio, "Thread::prio_lock"),
+                 work_condvar <- kernel::new_condvar!("Thread::work_condvar"),
+@@ -551,6 +553,30 @@
+         self.inner.lock().current_transaction = Some(transaction);
+     }
+ 
++    pub(crate) fn start_async_ux(&self, id: usize) -> bool {
++        if id == 0 || !crate::trace::set_async_ux(&self.task, id, true) {
++            return false;
++        }
++        self.async_ux_id.store(id, Relaxed);
++        true
++    }
++
++    pub(crate) fn prepare_incoming_ux(&self) {
++        // Locally queued work may bypass the process-queue idle transition.
++        if self.async_ux_id.load(Relaxed) != 0 && !self.has_current_transaction() {
++            self.finish_async_ux();
++        }
++    }
++
++    fn finish_async_ux(&self) {
++        if self.async_ux_id.load(Relaxed) != 0 {
++            let id = self.async_ux_id.xchg(0, Relaxed);
++            if id != 0 {
++                crate::trace::set_async_ux(&self.task, id, false);
++            }
++        }
++    }
++
+     pub(crate) fn has_current_transaction(&self) -> bool {
+         self.inner.lock().current_transaction.is_some()
+     }
+@@ -1560,6 +1586,7 @@
              prio_state.next = orig.saved_priority();
          }
          self.restore_priority(&orig.saved_priority());
@@ -94,20 +181,64 @@ diff --git a/drivers/android/binder/thread.rs b/drivers/android/binder/thread.rs
          Ok(())
      }
  
-@@ -1681,6 +1682,9 @@
+@@ -1649,7 +1676,10 @@
+                     self.inner.lock().looper_register(valid);
+                 }
+                 BC_ENTER_LOOPER => self.inner.lock().looper_enter(),
+-                BC_EXIT_LOOPER => self.inner.lock().looper_exit(),
++                BC_EXIT_LOOPER => {
++                    self.inner.lock().looper_exit();
++                    self.finish_async_ux();
++                }
+                 BC_REQUEST_FREEZE_NOTIFICATION => self.process.request_freeze_notif(&mut reader)?,
+                 BC_CLEAR_FREEZE_NOTIFICATION => self.process.clear_freeze_notif(&mut reader)?,
+                 BC_FREEZE_NOTIFICATION_DONE => self.process.freeze_notif_done(&mut reader)?,
+@@ -1684,6 +1714,11 @@
          };
  
          crate::trace::trace_wait_for_work(use_proc_queue, has_transaction, thread_todo);
++        // A nested reply can already be queued after its stack entry was popped.
 +        if use_proc_queue && !has_transaction {
++            self.finish_async_ux();
 +            crate::trace::restore_sched_boost(i32::MIN);
 +        }
  
          let getter = if use_proc_queue {
              Self::get_work
+@@ -1766,6 +1801,7 @@
+             }
+         }
+ 
++        let previous_ux = self.async_ux_id.load(Relaxed);
+         // Go through the work queue.
+         if req.read_size > 0 {
+             ret = self.read(&mut req, wait);
+@@ -1780,7 +1816,12 @@
+         }
+ 
+         // Write the request back so that the consumed fields are visible to the caller.
+-        writer.write(&req)?;
++        let writeback = writer.write(&req);
++        if (ret.is_err() || writeback.is_err()) && self.async_ux_id.load(Relaxed) != previous_ux {
++            // A late userspace fault must not leave a new receiver boosted.
++            self.finish_async_ux();
++        }
++        writeback?;
+ 
+         self.inner.lock().looper_need_return = false;
+ 
+@@ -1809,6 +1850,7 @@
+     pub(crate) fn release(self: &Arc<Self>) {
+         self.inner.lock().is_dead = true;
+ 
++        self.finish_async_ux();
+         self.unwind_transaction_stack();
+ 
+         // Cancel all pending work items.
 diff --git a/drivers/android/binder/trace.rs b/drivers/android/binder/trace.rs
 --- a/drivers/android/binder/trace.rs
 +++ b/drivers/android/binder/trace.rs
-@@ -105,3 +105,18 @@
+@@ -105,3 +105,31 @@
      // SAFETY: This function is always safe to call.
      unsafe { binder_return(ret) }
  }
@@ -115,6 +246,19 @@ diff --git a/drivers/android/binder/trace.rs b/drivers/android/binder/trace.rs
 +unsafe extern "C" {
 +    fn op13_binder_receive(from: *mut core::ffi::c_void) -> c_int;
 +    fn op13_binder_restore(saved: c_int);
++    fn op13_binder_async_enabled() -> bool;
++    fn op13_binder_async_set(task: *mut core::ffi::c_void, id: usize, start: bool) -> bool;
++}
++
++pub(crate) fn async_ux_enabled() -> bool {
++    // SAFETY: Only the sending task (current) is inspected.
++    unsafe { op13_binder_async_enabled() }
++}
++
++pub(crate) fn set_async_ux(task: &Task, id: usize, start: bool) -> bool {
++    // SAFETY: The caller pins task for the entire callback. The kernel takes
++    // its own reference for any deferred cleanup.
++    unsafe { op13_binder_async_set(task.as_ptr().cast(), id, start) }
 +}
 +
 +pub(crate) fn receive_sync(from: &Task) -> i32 {
@@ -129,31 +273,36 @@ diff --git a/drivers/android/binder/trace.rs b/drivers/android/binder/trace.rs
 diff --git a/drivers/android/binder/transaction.rs b/drivers/android/binder/transaction.rs
 --- a/drivers/android/binder/transaction.rs
 +++ b/drivers/android/binder/transaction.rs
-@@ -152,6 +152,7 @@
+@@ -166,6 +166,8 @@
      start_time: Instant<Monotonic>,
      set_priority_called: AtomicFlag,
      priority: BinderPriority,
 +    sched_boost: Atomic<i32>,
++    async_ux: bool,
      #[pin]
      saved_priority: SpinLock<BinderPriority>,
  }
-@@ -226,6 +227,7 @@
+@@ -258,6 +260,10 @@
              txn_security_ctx_off,
              start_time: Instant::now(),
              priority,
 +            sched_boost: Atomic::new(i32::MIN),
++            async_ux: info.is_oneway()
++                && !info.oneway_spam_suspect
++                && crate::trace::async_ux_enabled(),
              saved_priority <- kernel::new_spinlock!(
                  BinderPriority::default(),
                  "Transaction::saved_priority"
-@@ -268,6 +270,7 @@
+@@ -300,6 +306,8 @@
              txn_security_ctx_off: None,
              start_time: Instant::now(),
              priority: BinderPriority::default(),
 +            sched_boost: Atomic::new(i32::MIN),
++            async_ux: false,
              saved_priority <- kernel::new_spinlock!(
                  BinderPriority::default(),
                  "Transaction::saved_priority"
-@@ -294,6 +297,10 @@
+@@ -326,6 +334,10 @@
              seq_print!(m, " node {}", target_node.debug_id);
          }
          seq_print!(m, " size {}:{}\n", self.data_size, self.offsets_size);
@@ -164,7 +313,22 @@ diff --git a/drivers/android/binder/transaction.rs b/drivers/android/binder/tran
      }
  
      pub(crate) fn saved_priority(&self) -> BinderPriority {
-@@ -580,6 +587,8 @@
+@@ -602,6 +614,14 @@
+         let close_on_free = files.commit();
+         alloc.set_info_close_on_free(close_on_free);
+ 
++        if self.target_node.is_some() {
++            thread.prepare_incoming_ux();
++        }
++        // Publish the receiver before userspace can free this specific buffer.
++        if self.async_ux && thread.start_async_ux(self.debug_id) {
++            alloc.get_or_init_info().async_receiver = Some(thread.task.clone());
++        }
++
+         // It is now the user's responsibility to clear the allocation.
+         alloc.keep_alive();
+ 
+@@ -612,6 +632,8 @@
          // When this is not a reply and not a oneway transaction, update `current_transaction`. If
          // it's a reply, `current_transaction` has already been updated appropriately.
          if self.target_node.is_some() && tr_sec.transaction_data.flags & TF_ONE_WAY == 0 {
@@ -187,15 +351,12 @@ diff --git a/include/linux/arch_topology.h b/include/linux/arch_topology.h
 diff --git a/include/trace/hooks/sched.h b/include/trace/hooks/sched.h
 --- a/include/trace/hooks/sched.h
 +++ b/include/trace/hooks/sched.h
-@@ -430,6 +430,66 @@
- 	TP_PROTO(struct task_struct *tsk, bool exec),
- 	TP_ARGS(tsk, exec), 1);
+@@ -434,6 +434,69 @@
+ 	TP_PROTO(struct cpumask *nohz_idle_cpus_mask, int *new_ilb),
+ 	TP_ARGS(nohz_idle_cpus_mask, new_ilb), 1);
  
-+/* OP13 scheduler and synchronous Rust Binder transactions. */
++/* OP13 scheduler and Rust Binder transactions. */
 +struct sched_class;
-+DECLARE_RESTRICTED_HOOK(android_rvh_find_new_ilb,
-+	TP_PROTO(struct cpumask *nohz_idle_cpus_mask, int *new_ilb),
-+	TP_ARGS(nohz_idle_cpus_mask, new_ilb), 1);
 +DECLARE_RESTRICTED_HOOK(android_rvh_replace_next_task_fair,
 +	TP_PROTO(struct rq *rq, struct task_struct **p, struct task_struct *prev),
 +	TP_ARGS(rq, p, prev), 1);
@@ -250,6 +411,12 @@ diff --git a/include/trace/hooks/sched.h b/include/trace/hooks/sched.h
 +DECLARE_HOOK(android_vh_op13_binder_restore,
 +	TP_PROTO(int saved_boost),
 +	TP_ARGS(saved_boost));
++DECLARE_HOOK(android_vh_op13_binder_async_enabled,
++	TP_PROTO(bool *enabled),
++	TP_ARGS(enabled));
++DECLARE_HOOK(android_vh_op13_binder_async_set,
++	TP_PROTO(struct task_struct *task, unsigned long id, bool start, bool *active),
++	TP_ARGS(task, id, start, active));
 +
  /* macro versions of hooks are no longer required */
  
@@ -519,18 +686,29 @@ diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
  	return p;
  
  idle:
-@@ -14681,6 +14695,10 @@
+@@ -14673,10 +14687,6 @@
+ 	int ilb_cpu, fallback = -1;
+ 	int new_ilb = nr_cpu_ids;
+ 
+-	trace_android_rvh_find_new_ilb(nohz.idle_cpus_mask, &new_ilb);
+-	if (new_ilb != nr_cpu_ids)
+-		return new_ilb;
+-
+ 	lockdep_assert_irqs_disabled();
+ 
+ 	/*
+@@ -14686,6 +14696,10 @@
  	ilb_cpus = this_cpu_cpumask_var_ptr(select_rq_mask);
  	cpumask_and(ilb_cpus, nohz.idle_cpus_mask,
  		    housekeeping_cpumask(HK_TYPE_KERNEL_NOISE));
-+	ilb_cpu = nr_cpu_ids;
-+	trace_android_rvh_find_new_ilb(ilb_cpus, &ilb_cpu);
-+	if (ilb_cpu < 0 || (ilb_cpu < nr_cpu_ids && cpumask_test_cpu(ilb_cpu, ilb_cpus)))
-+		return ilb_cpu;
++	trace_android_rvh_find_new_ilb(ilb_cpus, &new_ilb);
++	if (new_ilb < 0 ||
++	    (new_ilb < nr_cpu_ids && cpumask_test_cpu(new_ilb, ilb_cpus)))
++		return new_ilb;
  
  	for_each_cpu(ilb_cpu, ilb_cpus) {
  		if (!idle_cpu(ilb_cpu)) {
-@@ -15212,8 +15230,15 @@
+@@ -15217,8 +15231,15 @@
  	int done = 0;
  
  	trace_android_rvh_sched_newidle_balance(this_rq, rf, &pulled_task, &done);
@@ -577,12 +755,11 @@ diff --git a/kernel/sched/syscalls.c b/kernel/sched/syscalls.c
 diff --git a/kernel/sched/vendor_hooks.c b/kernel/sched/vendor_hooks.c
 --- a/kernel/sched/vendor_hooks.c
 +++ b/kernel/sched/vendor_hooks.c
-@@ -12,6 +12,25 @@
+@@ -12,6 +12,26 @@
  #include <trace/hooks/vendor_hooks.h>
  #include <linux/tracepoint.h>
  #include <trace/hooks/sched.h>
 +
-+EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_find_new_ilb);
 +EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_replace_next_task_fair);
 +EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_update_deadline);
 +EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_sca_migrate_same);
@@ -600,6 +777,8 @@ diff --git a/kernel/sched/vendor_hooks.c b/kernel/sched/vendor_hooks.c
 +EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_exit_signal);
 +EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_op13_binder_receive);
 +EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_op13_binder_restore);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_op13_binder_async_enabled);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_op13_binder_async_set);
  
  /* keep-sorted start */
  EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_account_irq);

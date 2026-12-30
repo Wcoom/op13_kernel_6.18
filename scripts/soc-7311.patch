@@ -943,10 +943,89 @@ index 1e341a7..a0da9c5 100644
  #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_OSVELTE)
  	atomic64_add(dmabuf->size, &qcom_system_heap_total);
 diff --git a/drivers/firmware/arm_scmi/qcom_scmi_vendor.c b/drivers/firmware/arm_scmi/qcom_scmi_vendor.c
-index 3bc04fb..c12752f 100644
 --- a/drivers/firmware/arm_scmi/qcom_scmi_vendor.c
 +++ b/drivers/firmware/arm_scmi/qcom_scmi_vendor.c
-@@ -129,14 +129,7 @@ static struct qcom_scmi_vendor_ops qcom_proto_ops = {
+@@ -4,16 +4,25 @@
+  */
+ 
+ #include "drivers/firmware/arm_scmi/common.h"
++#include <linux/overflow.h>
+ #include <linux/qcom_scmi_vendor.h>
+ 
+ #define	EXTENDED_MSG_ID			0
+-#define	SCMI_MAX_TX_RX_SIZE		128
+ #define	PROTOCOL_PAYLOAD_SIZE		16
+ #define	SET_PARAM			0x10
+ #define	GET_PARAM			0x11
+ #define	START_ACTIVITY			0x12
+ #define	STOP_ACTIVITY			0x13
+ 
++static int qcom_scmi_xfer_get_init(const struct scmi_protocol_handle *ph, u8 cmd,
++				   size_t size, struct scmi_xfer **t)
++{
++	size_t tx_size = size_add(size, PROTOCOL_PAYLOAD_SIZE);
++
++	/* A zero RX size asks the SCMI core for the transport's maximum. */
++	return ph->xops->xfer_get_init(ph, cmd, tx_size, 0, t);
++}
++
+ static int qcom_scmi_set_param(const struct scmi_protocol_handle *ph, void *buf, u64 algo_str,
+ 	u32 param_id, size_t size)
+ {
+@@ -23,8 +32,7 @@ static int qcom_scmi_set_param(const struct scmi_protocol_handle *ph, void *buf, u64 algo_str,
+ 
+ 	if (!ph || !ph->xops)
+ 		return ret;
+-	ret = ph->xops->xfer_get_init(ph, SET_PARAM, size + PROTOCOL_PAYLOAD_SIZE,
+-			SCMI_MAX_TX_RX_SIZE, &t);
++	ret = qcom_scmi_xfer_get_init(ph, SET_PARAM, size, &t);
+ 	if (ret)
+ 		return ret;
+ 	msg = t->tx.buf;
+@@ -48,8 +56,7 @@ static int qcom_scmi_get_param(const struct scmi_protocol_handle *ph, void *buf, u64 algo_str,
+ 
+ 	if (!ph || !ph->xops || !buf)
+ 		return ret;
+-	ret = ph->xops->xfer_get_init(ph, GET_PARAM, tx_size + PROTOCOL_PAYLOAD_SIZE,
+-			SCMI_MAX_TX_RX_SIZE, &t);
++	ret = qcom_scmi_xfer_get_init(ph, GET_PARAM, tx_size, &t);
+ 	if (ret)
+ 		return ret;
+ 	msg = t->tx.buf;
+@@ -63,9 +70,10 @@ static int qcom_scmi_get_param(const struct scmi_protocol_handle *ph, void *buf, u64 algo_str,
+ 		if (t->rx.len > rx_size) {
+ 			pr_err("SCMI received buffer size %lu is more than expected size %lu\n",
+ 				t->rx.len, rx_size);
+-			return -EMSGSIZE;
++			ret = -EMSGSIZE;
++		} else {
++			memcpy(buf, t->rx.buf, t->rx.len);
+ 		}
+-		memcpy(buf, t->rx.buf, t->rx.len);
+ 	}
+ 	ph->xops->xfer_put(ph, t);
+ 
+@@ -81,8 +89,7 @@ static int qcom_scmi_start_activity(const struct scmi_protocol_handle *ph,
+ 
+ 	if (!ph || !ph->xops)
+ 		return ret;
+-	ret = ph->xops->xfer_get_init(ph, START_ACTIVITY, size + PROTOCOL_PAYLOAD_SIZE,
+-			SCMI_MAX_TX_RX_SIZE, &t);
++	ret = qcom_scmi_xfer_get_init(ph, START_ACTIVITY, size, &t);
+ 	if (ret)
+ 		return ret;
+ 	msg = t->tx.buf;
+@@ -106,8 +113,7 @@ static int qcom_scmi_stop_activity(const struct scmi_protocol_handle *ph, void *buf, u64 algo_str,
+ 
+ 	if (!ph || !ph->xops)
+ 		return ret;
+-	ret = ph->xops->xfer_get_init(ph, STOP_ACTIVITY, size + PROTOCOL_PAYLOAD_SIZE,
+-			SCMI_MAX_TX_RX_SIZE, &t);
++	ret = qcom_scmi_xfer_get_init(ph, STOP_ACTIVITY, size, &t);
+ 	if (ret)
+ 		return ret;
+ 	msg = t->tx.buf;
+@@ -129,14 +135,7 @@ static struct qcom_scmi_vendor_ops qcom_proto_ops = {
  
  static int qcom_scmi_vendor_protocol_init(const struct scmi_protocol_handle *ph)
  {
@@ -962,6 +1041,14 @@ index 3bc04fb..c12752f 100644
  
  	dev_dbg(ph->dev, "qcom scmi version %d.%d\n",
  		PROTOCOL_REV_MAJOR(version), PROTOCOL_REV_MINOR(version));
+@@ -147,6 +146,7 @@ static const struct scmi_protocol qcom_scmi_vendor = {
+ 	.id = QCOM_SCMI_VENDOR_PROTOCOL,
+ 	.vendor_id = "Qualcomm",
+ 	.owner = THIS_MODULE,
++	.supported_version = 0x10000, /* Qualcomm vendor protocol v1.0 */
+ 	.instance_init = &qcom_scmi_vendor_protocol_init,
+ 	.ops = &qcom_proto_ops,
+ };
 diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
 index 0748684..46e7fad 100755
 --- a/drivers/firmware/qcom/qcom_scm.c
@@ -1827,6 +1914,313 @@ index d14376f..22cef9c 100755
  
  #define CRM_DRV_IPC_LOG_SIZE		2
  #define MAX_NAME_LENGTH			20
+diff --git a/drivers/soc/qcom/dcvs/memlat.c b/drivers/soc/qcom/dcvs/memlat.c
+--- a/drivers/soc/qcom/dcvs/memlat.c
++++ b/drivers/soc/qcom/dcvs/memlat.c
+@@ -520,15 +520,11 @@ static ssize_t show_freq_map(struct kobject *kobj,
+ 	return cnt;
+ }
+ 
+-static bool is_cpucp_enabled(void)
++static bool memlat_cpucp_requested(void)
+ {
+-	const struct qcom_scmi_vendor_ops *ops =  memlat_data->ops;
+ 	struct memlat_group *grp;
+ 	int i;
+ 
+-	if (!ops)
+-		return false;
+-
+ 	for (i = 0; i < MAX_MEMLAT_GRPS; i++) {
+ 		grp = memlat_data->groups[i];
+ 		if (grp && grp->cpucp_enabled)
+@@ -554,7 +550,7 @@ static ssize_t store_sample_ms(struct kobject *kobj,
+ 	val = max(val, MIN_SAMPLE_MS);
+ 	val = min(val, MAX_SAMPLE_MS);
+ 	mutex_lock(&memlat_lock);
+-	if (is_cpucp_enabled()) {
++	if (ops && memlat_cpucp_requested()) {
+ 		ret = ops->set_param(memlat_data->ph, &val,
+ 				MEMLAT_ALGO_STR, MEMLAT_SAMPLE_MS, sizeof(val));
+ 		if (ret < 0) {
+@@ -587,7 +583,7 @@ static ssize_t store_cpucp_log_level(struct kobject *kobj,
+ 	unsigned int val;
+ 	const struct qcom_scmi_vendor_ops *ops =  memlat_data->ops;
+ 
+-	if (!is_cpucp_enabled())
++	if (!ops || !memlat_cpucp_requested())
+ 		return -ENODEV;
+ 
+ 	ret = kstrtouint(buf, 10, &val);
+@@ -672,19 +668,21 @@ static ssize_t store_subsampling_enabled(struct kobject *kobj,
+ 	unsigned int val;
+ 	const struct qcom_scmi_vendor_ops *ops =  memlat_data->ops;
+ 
+-	if (!is_cpucp_enabled())
++	if (!ops || !memlat_cpucp_requested())
+ 		return -ENODEV;
+ 
+ 	ret = kstrtobool(buf, &input);
+ 	if (ret < 0)
+ 		return ret;
+ 
+ 	val = input ? 1 : 0;
+ 
+ 	mutex_lock(&memlat_lock);
+-	if (val == memlat_data->subsampling_enabled)
++	if (val == memlat_data->subsampling_enabled) {
++		mutex_unlock(&memlat_lock);
+ 		return count;
++	}
+ 
+ 	ret = ops->set_param(memlat_data->ph, &val, MEMLAT_ALGO_STR,
+ 				MEMLAT_SET_SUBSAMPLING_ENABLED, sizeof(val));
+ 	if (ret < 0) {
+@@ -718,7 +716,8 @@ static ssize_t show_cur_freq(struct kobject *kobj,
+ 	uint32_t cur_freq;
+ 	int ret;
+ 
+-	if (!grp->cpucp_enabled)
++	if (!grp->cpucp_enabled ||
++	    ((mon->type & SAMPLING_MON) && (!ops || !(mon->type & CPUCP_MON))))
+ 		return scnprintf(buf, PAGE_SIZE, "%u\n", mon->cur_freq);
+ 
+ 	if (!ops)
+@@ -985,6 +984,11 @@ static void calculate_sampling_stats(void)
+ 			}
+ 		}
+ 
++		if (delta_us <= 0 || !delta->common_ctrs[CYC_IDX]) {
++			stats->freq_mhz = 0;
++			memcpy(&stats->prev, &stats->curr, sizeof(stats->curr));
++			continue;
++		}
+ 		stats->freq_mhz = delta->common_ctrs[CYC_IDX] / delta_us;
+ 		if (!memlat_data->common_ev_ids[FE_STALL_IDX])
+ 			stats->fe_stall_pct = 100;
+@@ -1011,7 +1015,8 @@ static void calculate_sampling_stats(void)
+ 					delta->grp_ctrs[grp][MISS_IDX];
+ 
+ 			if (!memlat_grp->grp_ev_ids[WB_IDX]
+-					|| !memlat_grp->grp_ev_ids[ACC_IDX])
++					|| !memlat_grp->grp_ev_ids[ACC_IDX]
++					|| !delta->grp_ctrs[grp][ACC_IDX])
+ 				stats->wb_pct[grp] = 0;
+ 			else
+ 				stats->wb_pct[grp] = mult_frac(100,
+@@ -1246,7 +1251,7 @@ static void memlat_jiffies_update_cb(void *unused, void *extra)
+ 	ktime_t now = ktime_get();
+ 	s64 delta_ns = now - memlat_data->last_jiffy_ts + HALF_TICK_NS;
+ 
+-	if (unlikely(!memlat_data->inited))
++	if (unlikely(!smp_load_acquire(&memlat_data->inited)))
+ 		return;
+ 
+ 	if (delta_ns > ms_to_ktime(memlat_data->sample_ms)) {
+@@ -1303,7 +1308,7 @@ static void memlat_pmu_idle_cb(struct qcom_pmu_data *data, int cpu, int state)
+ 	struct cpu_stats *stats = per_cpu(sampling_stats, cpu);
+ 	unsigned long flags;
+ 
+-	if (unlikely(!memlat_data->inited))
++	if (unlikely(!smp_load_acquire(&memlat_data->inited)))
+ 		return;
+ 
+ 	spin_lock_irqsave(&stats->ctrs_lock, flags);
+@@ -1325,7 +1330,7 @@ static void memlat_sched_tick_cb(void *unused, struct rq *rq)
+ 	s64 delta_ns;
+ 	unsigned long flags;
+ 
+-	if (unlikely(!memlat_data->inited))
++	if (unlikely(!smp_load_acquire(&memlat_data->inited)))
+ 		return;
+ 
+ 	spin_lock_irqsave(&stats->ctrs_lock, flags);
+@@ -1448,30 +1453,37 @@ static int memlat_sampling_init(void)
+ 
+ 	hrtimer_setup(&memlat_data->timer, memlat_hrtimer_handler, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+-	register_trace_android_vh_jiffies_update(memlat_jiffies_update_cb, NULL);
+-
+ 	return 0;
+ }
+ 
+ static int memlat_sampling_enable(void)
+ {
+-	int cpu;
++	int cpu, ret;
+ 	struct device *dev = memlat_data->dev;
+ 	struct cpu_stats *stats;
+ 
+ 	for_each_possible_cpu(cpu) {
+ 		stats = devm_kzalloc(dev, sizeof(*stats), GFP_KERNEL);
+ 		if (!stats)
+ 			return -ENOMEM;
+ 		per_cpu(sampling_stats, cpu) = stats;
+ 		spin_lock_init(&stats->ctrs_lock);
+ 	}
+ 
+-	register_trace_android_vh_scheduler_tick(memlat_sched_tick_cb, NULL);
+-	qcom_pmu_idle_register(&memlat_idle_notif);
+-
+-	return 0;
++	ret = register_trace_android_vh_scheduler_tick(memlat_sched_tick_cb, NULL);
++	if (ret)
++		return ret;
++	ret = qcom_pmu_idle_register(&memlat_idle_notif);
++	if (ret)
++		goto unregister_tick;
++	ret = register_trace_android_vh_jiffies_update(memlat_jiffies_update_cb, NULL);
++	if (!ret)
++		return 0;
++	qcom_pmu_idle_unregister(&memlat_idle_notif);
++unregister_tick:
++	unregister_trace_android_vh_scheduler_tick(memlat_sched_tick_cb, NULL);
++	return ret;
+ }
+ 
+ static inline bool should_enable_memlat_fp(void)
+ {
+@@ -1676,12 +1688,11 @@ static const struct qcom_scmi_vendor_ops *k618_memlat_get_ops(struct scmi_device *sdev,
+ }
+ #endif /* K618_MEMLAT_KALAMA */
+ 
+-static int configure_cpucp_common_events(void)
++static int configure_cpucp_common_events(const struct qcom_scmi_vendor_ops *ops,
++					struct scmi_protocol_handle *ph)
+ {
+-
+ 	struct ev_map_msg msg;
+-	const struct qcom_scmi_vendor_ops *ops = memlat_data->ops;
+ 	int ret = 0, i, j = 0;
+ 	u8 ev_map[NUM_COMMON_EVS];
+ 
+ 	memset(ev_map, 0xFF, NUM_COMMON_EVS);
+@@ -1697,9 +1708,12 @@ static int configure_cpucp_common_events(void)
+ 	msg.hw_type = INVALID_IDX;
+ 	for (i = 0; i < NUM_COMMON_EVS; i++)
+ 		msg.cid[i] = ev_map[i];
+-	ret = ops->set_param(memlat_data->ph, &msg,
++	ret = ops->set_param(ph, &msg,
+ 			MEMLAT_ALGO_STR, MEMLAT_SET_COMMON_EV_MAP, sizeof(msg));
++	if (ret < 0)
++		pr_err("CPUCP common event map (param %#x, CIDs %*ph) failed: %d\n",
++		       MEMLAT_SET_COMMON_EV_MAP, NUM_COMMON_EVS, msg.cid, ret);
+ 	return ret;
+ }
+ 
+ static int configure_cpucp_grp(struct memlat_group *grp)
+@@ -1882,6 +1896,43 @@ static int configure_cpucp_mon(struct memlat_mon *mon)
+ 	return ret;
+ }
+ 
++#if IS_ENABLED(CONFIG_QTI_SCMI_VENDOR_PROTOCOL)
++/* Called under memlat_lock before the sampling callbacks can run. */
++static void memlat_fallback_to_sampling(void)
++{
++	struct memlat_group *grp;
++	struct memlat_mon *mon;
++	int i, j, ret;
++
++	for (i = 0; i < MAX_MEMLAT_GRPS; i++) {
++		grp = memlat_data->groups[i];
++		if (!grp || !grp->cpucp_enabled)
++			continue;
++		if ((grp->sampling_path_type != DCVS_SLOW_PATH &&
++		     grp->sampling_path_type != DCVS_FAST_PATH) ||
++		    (grp->fp_voting_enabled && grp->sampling_path_type != DCVS_FAST_PATH)) {
++			dev_warn(grp->dev, "CPUCP unavailable, no usable sampling voter\n");
++			continue;
++		}
++		if (!memlat_data->sampling_enabled) {
++			ret = memlat_sampling_enable();
++			if (ret) {
++				dev_err(grp->dev, "Cannot enable kernel sampling: %d\n", ret);
++				return;
++			}
++			memlat_data->sampling_enabled = true;
++		}
++		for (j = 0; j < grp->num_inited_mons; j++) {
++			mon = &grp->mons[j];
++			if (mon->type & CPUCP_MON)
++				mon->type = (mon->type & ~CPUCP_MON) | SAMPLING_MON;
++		}
++		grp->cpucp_enabled = false;
++		dev_warn(grp->dev, "CPUCP common events unsupported, using kernel sampling\n");
++	}
++}
++#endif
++
+ #ifdef K618_MEMLAT_KALAMA
+ int cpucp_memlat_init(struct scmi_device *sdev);
+ int cpucp_memlat_init(struct scmi_device *sdev)
+@@ -1917,16 +1968,19 @@ static int cpucp_memlat_init(struct scmi_device *sdev)
+ 	}
+ 
+ 	mutex_lock(&memlat_lock);
+-	memlat_data->ph = ph;
+-	memlat_data->ops = ops;
+ 
+-	/* Configure common events */
+-	ret = configure_cpucp_common_events();
++	/* No firmware group or timer is active if the first SET is unsupported. */
++	ret = configure_cpucp_common_events(ops, ph);
+ 	if (ret < 0) {
+-		pr_err("Failed to configure common events: %d\n", ret);
++#if IS_ENABLED(CONFIG_QTI_SCMI_VENDOR_PROTOCOL)
++		if (ret == -EOPNOTSUPP)
++			memlat_fallback_to_sampling();
++#endif
+ 		goto memlat_unlock;
+ 	}
++	memlat_data->ph = ph;
++	memlat_data->ops = ops;
+ 
+ 	/* Configure group/mon parameters */
+ 	for (i = 0; i < MAX_MEMLAT_GRPS; i++) {
+ 		grp = memlat_data->groups[i];
+@@ -2169,6 +2223,13 @@ static int memlat_grp_probe(struct platform_device *pdev)
+ 		memlat_grp->fp_votes = devm_kzalloc(dev, NUM_FP_VOTERS *
+ 						sizeof(*memlat_grp->fp_votes),
+ 						GFP_KERNEL);
++		if (!memlat_grp->fp_votes) {
++			path_type = memlat_grp->sampling_path_type;
++			if (path_type < NUM_DCVS_PATHS)
++				qcom_dcvs_unregister_voter(path_type == DCVS_FAST_PATH ?
++						FP_NAME : dev_name(dev), hw_type, path_type);
++			return -ENOMEM;
++		}
+ 	}
+ 
+ 	num_mons = of_get_available_child_count(dev->of_node);
+@@ -2366,19 +2427,20 @@ static int memlat_mon_probe(struct platform_device *pdev)
+ 	mutex_init(&mon->sysfs_lock);
+ unlock_out_init:
+ 	if (memlat_grps_and_mons_inited()) {
+-		memlat_data->inited = true;
+ #if IS_ENABLED(CONFIG_QTI_SCMI_VENDOR_PROTOCOL)
+-		scmi_dev = get_qcom_scmi_device();
+-		if (IS_ERR(scmi_dev)) {
+-			cpucp_ret = PTR_ERR(scmi_dev);
+-			dev_err(dev, "get_qcom_scmi_device ret: %d\n", cpucp_ret);
+-		} else {
+-			cpucp_ret = cpucp_memlat_init(scmi_dev);
++		if (memlat_cpucp_requested()) {
++			scmi_dev = get_qcom_scmi_device();
++			if (IS_ERR(scmi_dev))
++				cpucp_ret = PTR_ERR(scmi_dev);
++			else
++				cpucp_ret = cpucp_memlat_init(scmi_dev);
+ 			if (cpucp_ret < 0)
+-				dev_err(dev, "Err during cpucp_memlat_init: %d\n", cpucp_ret);
++				dev_err(memlat_data->dev, "CPUCP memlat init failed: %d\n", cpucp_ret);
+ 		}
+ #endif
++		/* Publish the final monitor types and per-CPU counters together. */
++		smp_store_release(&memlat_data->inited, true);
+ 	}
+ 
+ unlock_out:
+ 	mutex_unlock(&memlat_grp->mons_lock);
 diff --git a/drivers/soc/qcom/debug_symbol.c b/drivers/soc/qcom/debug_symbol.c
 index bb568a7..92043ec 100644
 --- a/drivers/soc/qcom/debug_symbol.c
