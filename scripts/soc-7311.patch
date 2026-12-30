@@ -1,5 +1,5 @@
 diff --git a/Kbuild b/Kbuild
-index 089c050..c26d424 100644
+index 089c050..3ac1021 100644
 --- a/Kbuild
 +++ b/Kbuild
 @@ -1,4 +1,4 @@
@@ -17,7 +17,18 @@ index 089c050..c26d424 100644
  CFLAGS_drivers/crypto/qcom-rng.o += -I$(M)/drivers/crypto
  
  obj-m += governor_gpubw_mon.o
-@@ -209,7 +209,7 @@ obj-m += qcom_hwspinlock.o
+@@ -197,10 +197,6 @@ obj-m += lt9611uxc.o
+ lt9611uxc-y := drivers/gpu/drm/bridge/lt9611uxc.o
+ CFLAGS_drivers/gpu/drm/bridge/lt9611uxc.o += -I$(M)/drivers/gpu/drm/bridge
+ 
+-obj-m += hwmon.o
+-hwmon-y := drivers/hwmon/hwmon.o
+-CFLAGS_drivers/hwmon/hwmon.o += -I$(M)/drivers/hwmon
+-
+ obj-m += qti_amoled_ecm.o
+ qti_amoled_ecm-y := drivers/hwmon/qti_amoled_ecm.o
+ CFLAGS_drivers/hwmon/qti_amoled_ecm.o += -I$(M)/drivers/hwmon
+@@ -209,7 +205,7 @@ obj-m += qcom_hwspinlock.o
  qcom_hwspinlock-y := drivers/hwspinlock/qcom_hwspinlock.o
  CFLAGS_drivers/hwspinlock/qcom_hwspinlock.o += -I$(M)/drivers/hwspinlock
  
@@ -26,7 +37,7 @@ index 089c050..c26d424 100644
  coresight-y := drivers/hwtracing/coresight/coresight-cfg-afdo.o drivers/hwtracing/coresight/coresight-cfg-preload.o drivers/hwtracing/coresight/coresight-config.o drivers/hwtracing/coresight/coresight-core.o drivers/hwtracing/coresight/coresight-etm-perf.o drivers/hwtracing/coresight/coresight-platform.o drivers/hwtracing/coresight/coresight-syscfg-configfs.o drivers/hwtracing/coresight/coresight-syscfg.o drivers/hwtracing/coresight/coresight-sysfs.o drivers/hwtracing/coresight/coresight-trace-id.o
  CFLAGS_drivers/hwtracing/coresight/coresight-cfg-afdo.o += -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/hwtracing/coresight
  CFLAGS_drivers/hwtracing/coresight/coresight-cfg-preload.o += -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/hwtracing/coresight
-@@ -222,45 +222,45 @@ CFLAGS_drivers/hwtracing/coresight/coresight-syscfg.o += -I$(M)/drivers/hwtracin
+@@ -222,45 +218,45 @@ CFLAGS_drivers/hwtracing/coresight/coresight-syscfg.o += -I$(M)/drivers/hwtracin
  CFLAGS_drivers/hwtracing/coresight/coresight-sysfs.o += -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/hwtracing/coresight
  CFLAGS_drivers/hwtracing/coresight/coresight-trace-id.o += -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/hwtracing/coresight
  
@@ -82,7 +93,7 @@ index 089c050..c26d424 100644
  coresight-tmc-y := drivers/hwtracing/coresight/coresight-byte-cntr.o drivers/hwtracing/coresight/coresight-tmc-core.o drivers/hwtracing/coresight/coresight-tmc-etf.o drivers/hwtracing/coresight/coresight-tmc-etr.o drivers/hwtracing/coresight/coresight-tmc-usb.o
  CFLAGS_drivers/hwtracing/coresight/coresight-byte-cntr.o += -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/usb/gadget/function -I$(M)/drivers/usb/dwc3 -I$(M)/drivers/soc/qcom -I$(M)/drivers/remoteproc -I$(M)/drivers/rpmsg -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/drivers/clk/qcom -I$(M)/drivers/iommu
  CFLAGS_drivers/hwtracing/coresight/coresight-tmc-core.o += -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/usb/gadget/function -I$(M)/drivers/usb/dwc3 -I$(M)/drivers/soc/qcom -I$(M)/drivers/remoteproc -I$(M)/drivers/rpmsg -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/drivers/clk/qcom -I$(M)/drivers/iommu
-@@ -268,23 +268,23 @@ CFLAGS_drivers/hwtracing/coresight/coresight-tmc-etf.o += -I$(M)/drivers/hwtraci
+@@ -268,23 +264,23 @@ CFLAGS_drivers/hwtracing/coresight/coresight-tmc-etf.o += -I$(M)/drivers/hwtraci
  CFLAGS_drivers/hwtracing/coresight/coresight-tmc-etr.o += -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/usb/gadget/function -I$(M)/drivers/usb/dwc3 -I$(M)/drivers/soc/qcom -I$(M)/drivers/remoteproc -I$(M)/drivers/rpmsg -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/drivers/clk/qcom -I$(M)/drivers/iommu
  CFLAGS_drivers/hwtracing/coresight/coresight-tmc-usb.o += -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/usb/gadget/function -I$(M)/drivers/usb/dwc3 -I$(M)/drivers/soc/qcom -I$(M)/drivers/remoteproc -I$(M)/drivers/rpmsg -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/drivers/clk/qcom -I$(M)/drivers/iommu
  
@@ -111,7 +122,7 @@ index 089c050..c26d424 100644
  coresight-uetm-y := drivers/hwtracing/coresight/coresight-uetm.o
  CFLAGS_drivers/hwtracing/coresight/coresight-uetm.o += -I$(M)/drivers/hwtracing/coresight -I$(M)/drivers/hwtracing/coresight
  
-@@ -513,8 +513,9 @@ obj-m += qcom-amoled-regulator.o
+@@ -513,8 +509,9 @@ obj-m += qcom-amoled-regulator.o
  qcom-amoled-regulator-y := drivers/regulator/qcom-amoled-regulator.o
  CFLAGS_drivers/regulator/qcom-amoled-regulator.o += -I$(M)/drivers/regulator
  
@@ -123,7 +134,7 @@ index 089c050..c26d424 100644
  CFLAGS_drivers/regulator/qcom-pm8008-regulator.o += -I$(M)/drivers/regulator
  
  obj-m += qcom_pm8008-regulator.o
-@@ -718,7 +719,7 @@ obj-m += mdt_loader.o
+@@ -718,7 +715,7 @@ obj-m += mdt_loader.o
  mdt_loader-y := drivers/soc/qcom/mdt_loader.o
  CFLAGS_drivers/soc/qcom/mdt_loader.o += -I$(M)/drivers/soc/qcom -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah
  
@@ -132,7 +143,7 @@ index 089c050..c26d424 100644
  mem-hooks-y := drivers/soc/qcom/mem-hooks.o
  CFLAGS_drivers/soc/qcom/mem-hooks.o += -I$(M)/drivers/soc/qcom
  
-@@ -1012,7 +1013,7 @@ qti_qmi_sensor_v2-y := drivers/thermal/qcom/qmi_sensors_v2.o drivers/thermal/qco
+@@ -1012,7 +1009,7 @@ qti_qmi_sensor_v2-y := drivers/thermal/qcom/qmi_sensors_v2.o drivers/thermal/qco
  CFLAGS_drivers/thermal/qcom/qmi_sensors_v2.o += -I$(M)/drivers/thermal/qcom -I$(M)/drivers/thermal/qcom
  CFLAGS_drivers/thermal/qcom/thermal_sensor_service_v02.o += -I$(M)/drivers/thermal/qcom -I$(M)/drivers/thermal/qcom
  
@@ -141,7 +152,7 @@ index 089c050..c26d424 100644
  qti_thermal_vendor_hooks-y := drivers/thermal/qcom/qti_thermal_vendor_hooks.o
  CFLAGS_drivers/thermal/qcom/qti_thermal_vendor_hooks.o += -I$(M)/drivers/thermal/qcom
  
-@@ -1169,7 +1170,7 @@ qcom_ipc_logging-y := kernel/trace/ipc_logging.o kernel/trace/ipc_logging_debug.
+@@ -1169,7 +1166,7 @@ qcom_ipc_logging-y := kernel/trace/ipc_logging.o kernel/trace/ipc_logging_debug.
  CFLAGS_kernel/trace/ipc_logging.o += -I$(M)/kernel/trace -I$(M)/kernel/trace -I$(M)/drivers/soc/qcom -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah
  CFLAGS_kernel/trace/ipc_logging_debug.o += -I$(M)/kernel/trace -I$(M)/kernel/trace -I$(M)/drivers/soc/qcom -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah
  
@@ -150,7 +161,7 @@ index 089c050..c26d424 100644
  mac80211-y := net/mac80211/aead_api.o net/mac80211/aes_cmac.o net/mac80211/aes_gmac.o net/mac80211/agg-rx.o net/mac80211/agg-tx.o net/mac80211/airtime.o net/mac80211/cfg.o net/mac80211/chan.o net/mac80211/driver-ops.o net/mac80211/eht.o net/mac80211/nan.o net/mac80211/ethtool.o net/mac80211/fils_aead.o net/mac80211/he.o net/mac80211/ht.o net/mac80211/ibss.o net/mac80211/iface.o net/mac80211/key.o net/mac80211/link.o net/mac80211/main.o net/mac80211/mlme.o net/mac80211/ocb.o net/mac80211/offchannel.o net/mac80211/parse.o net/mac80211/rate.o net/mac80211/rx.o net/mac80211/s1g.o net/mac80211/scan.o net/mac80211/spectmgmt.o net/mac80211/sta_info.o net/mac80211/status.o net/mac80211/tdls.o net/mac80211/tkip.o net/mac80211/trace.o net/mac80211/tx.o net/mac80211/util.o net/mac80211/vht.o net/mac80211/wbrf.o net/mac80211/wep.o net/mac80211/wme.o net/mac80211/wpa.o net/mac80211/pm.o
  CFLAGS_net/mac80211/aead_api.o += -I$(M)/net/mac80211 -I$(M)/net/mac80211 -I$(M)/net/wireless
  CFLAGS_net/mac80211/aes_cmac.o += -I$(M)/net/mac80211 -I$(M)/net/mac80211 -I$(M)/net/wireless
-@@ -1235,7 +1236,7 @@ obj-m += qrtr-tun.o
+@@ -1235,7 +1232,7 @@ obj-m += qrtr-tun.o
  qrtr-tun-y := net/qrtr/tun.o
  CFLAGS_net/qrtr/tun.o += -I$(M)/net/qrtr -I$(M)/net/qrtr -I$(M)/kernel/trace -I$(M)/drivers/soc/qcom -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah
  
@@ -2316,10 +2327,123 @@ index e67f1d8..082d5c2 100644
  	while (num_entries--) {
  		base = of_read_number(pos, nr_address_cells);
 diff --git a/drivers/soc/qcom/mpam/cpu_mpam.c b/drivers/soc/qcom/mpam/cpu_mpam.c
-index 5706458..4cdc3c8 100644
+index 5706458..7e86695 100644
 --- a/drivers/soc/qcom/mpam/cpu_mpam.c
 +++ b/drivers/soc/qcom/mpam/cpu_mpam.c
-@@ -538,7 +538,7 @@ static struct config_group *cpu_mpam_make_group(
+@@ -17,7 +17,7 @@ struct cpu_mpam_partition {
+ 	struct config_group group;
+ 	int part_id;
+ 	int monitor_id;
+-	struct mpam_config_val *val;
++	struct mpam_config_val val[MSC_MAX];
+ };
+ 
+ struct cpu_mpam_msc {
+@@ -25,8 +25,8 @@ struct cpu_mpam_msc {
+ 	const char *msc_name;
+ };
+ 
+-static unsigned long *part_id_free_bitmap;
+-static unsigned long *monitor_free_bitmap;
++static DECLARE_BITMAP(part_id_free_bitmap, PARTID_AVAILABLE);
++static DECLARE_BITMAP(monitor_free_bitmap, MONITOR_MAX);
+ static struct mpam_config_val mpam_default_val[MSC_MAX];
+ static struct monitors_value *mpam_mon_base;
+ static struct cpu_mpam_msc *mpam_mscs;
+@@ -74,8 +74,8 @@ static void cpu_mpam_partition_transfer(int old, int new)
+ 	rcu_read_lock();
+ 	for_each_process_thread(p, t) {
+ 		wts = (struct walt_task_struct *)android_task_vendor_data(t);
+-		if (wts->mpam_part_id == old)
+-			wts->mpam_part_id = new;
++		if (READ_ONCE(wts->mpam_part_id) == old)
++			WRITE_ONCE(wts->mpam_part_id, new);
+ 	}
+ 	rcu_read_unlock();
+ }
+@@ -247,7 +247,7 @@ static ssize_t cpu_mpam_tasks_show(struct config_item *item, char *page)
+ 	rcu_read_lock();
+ 	for_each_process_thread(p, t) {
+ 		wts = (struct walt_task_struct *)android_task_vendor_data(t);
+-		if (wts->mpam_part_id == part_id)
++		if (READ_ONCE(wts->mpam_part_id) == part_id)
+ 			len += scnprintf(page + len, PAGE_SIZE - len, "%d ", t->pid);
+ 	}
+ 	rcu_read_unlock();
+@@ -274,14 +274,15 @@ static ssize_t cpu_mpam_tasks_store(struct config_item *item,
+ 			goto err;
+ 		}
+ 
++		guard(rcu)();
+ 		p = find_task_by_vpid(pid_input);
+-		if (IS_ERR_OR_NULL(p)) {
++		if (!p) {
+ 			pr_err("pid %d not exist\n", pid_input);
+ 			continue;
+ 		}
+ 
+ 		wts = (struct walt_task_struct *)android_task_vendor_data(p);
+-		wts->mpam_part_id = part_id;
++		WRITE_ONCE(wts->mpam_part_id, part_id);
+ 	}
+ 
+ err:
+@@ -311,7 +312,7 @@ static void cpu_mpam_disable_monitor(int monitor_id,
+ 		enum mpam_monitor_type type)
+ {
+ 	int i;
+-	struct mpam_monitor_configuration monitor_param;
++	struct mpam_monitor_configuration monitor_param = {};
+ 
+ 	monitor_param.mon_instance = monitor_id;
+ 	monitor_param.mon_type = type;
+@@ -435,6 +436,9 @@ static ssize_t cpu_mpam_monitors_data_show(struct config_item *item,
+ 	uint64_t mbw_value, timestamp, capture_status;
+ 	struct monitors_value *mpam_mon_data;
+ 
++	if (!can_monitor)
++		return -EOPNOTSUPP;
++
+ 	for (i = 0; i < mpam_msc_cnt; i++) {
+ 		mscid = mpam_mscs[i].msc_id;
+ 		mpam_mon_data = &mpam_mon_base[mscid];
+@@ -475,13 +479,15 @@ static void cpu_mpam_reset_param(int part_id)
+ 	struct mpam_set_cache_partition mpam_param;
+ 
+ 	for (i = 0; i < mpam_msc_cnt; i++) {
++		int mscid = mpam_mscs[i].msc_id;
++
+ 		mpam_param.part_id = part_id + PARTID_RESERVED;
+-		mpam_param.dspri = mpam_default_val[i].dspri;
+-		mpam_param.cpbm_mask = mpam_default_val[i].cpbm;
+-		mpam_param.cache_capacity = mpam_default_val[i].capacity;
+-		mpam_param.slc_partition_id = mpam_default_val[i].slc_partition_id;
++		mpam_param.dspri = mpam_default_val[mscid].dspri;
++		mpam_param.cpbm_mask = mpam_default_val[mscid].cpbm;
++		mpam_param.cache_capacity = mpam_default_val[mscid].capacity;
++		mpam_param.slc_partition_id = mpam_default_val[mscid].slc_partition_id;
+ 		mpam_param.mpam_config_ctrl = SET_ALL_CPU_TUNABLE;
+-		mpam_param.msc_id = mpam_mscs[i].msc_id;
++		mpam_param.msc_id = mscid;
+ 		qcom_mpam_set_cache_partition(&mpam_param);
+ 	}
+ }
+@@ -511,7 +517,6 @@ static void cpu_mpam_attr_release(struct config_item *item)
+ {
+ 	struct cpu_mpam_partition *partition = to_partition(item);
+ 
+-	kfree(partition->val);
+ 	kfree(partition);
+ }
+ 
+@@ -532,13 +537,13 @@ static const struct config_item_type cpu_mpam_item_type_legacy = {
+ static struct config_group *cpu_mpam_make_group(
+ 		struct config_group *group, const char *name)
+ {
+-	int i, part_id;
++	int part_id;
+ 	struct cpu_mpam_partition *partition;
+ 
  	part_id = bitmap_find_next_zero_area(part_id_free_bitmap,
  				   PARTID_AVAILABLE, 0, 1, 0);
  
@@ -2328,6 +2452,126 @@ index 5706458..4cdc3c8 100644
  		return ERR_PTR(-ENOMEM);
  
  	partition = kzalloc(sizeof(struct cpu_mpam_partition), GFP_KERNEL);
+@@ -549,12 +554,7 @@ static struct config_group *cpu_mpam_make_group(
+ 	partition->part_id = part_id;
+ 	partition->monitor_id = INT_MAX;
+ 
+-	partition->val = kcalloc(mpam_msc_cnt, sizeof(struct mpam_config_val), GFP_KERNEL);
+-	if (!partition->val)
+-		return ERR_PTR(-ENOMEM);
+-
+-	for (i = 0; i < mpam_msc_cnt; i++)
+-		memcpy(&(partition->val[i]), &mpam_default_val[i], sizeof(struct mpam_config_val));
++	memcpy(partition->val, mpam_default_val, sizeof(partition->val));
+ 
+ 	cpu_mpam_reset_param(part_id);
+ 
+@@ -605,7 +605,7 @@ static void cpu_mpam_switch_task(void *unused, struct task_struct *prev,
+ 	struct walt_task_struct *wts;
+ 
+ 	wts = (struct walt_task_struct *)android_task_vendor_data(next);
+-	cpu_mpam_write_partid(wts->mpam_part_id);
++	cpu_mpam_write_partid(READ_ONCE(wts->mpam_part_id));
+ }
+ 
+ static int cpu_mpam_configfs_init(void)
+@@ -613,39 +613,40 @@ static int cpu_mpam_configfs_init(void)
+ 	int ret;
+ 	struct config_group *default_group;
+ 
+-	part_id_free_bitmap = bitmap_zalloc(PARTID_AVAILABLE, GFP_KERNEL);
+-	monitor_free_bitmap = bitmap_zalloc(MONITOR_MAX, GFP_KERNEL);
+-	if (!part_id_free_bitmap) {
+-		pr_err("Error alloc bitmap\n");
+-		return -ENOMEM;
+-	}
+-
+-	config_group_init(&cpu_mpam_subsys.su_group);
+-	mutex_init(&cpu_mpam_subsys.su_mutex);
++	bitmap_zero(part_id_free_bitmap, PARTID_AVAILABLE);
++	bitmap_zero(monitor_free_bitmap, MONITOR_MAX);
+ 
+ 	default_group = cpu_mpam_make_group(NULL, "default");
+ 	if (IS_ERR(default_group)) {
+ 		pr_err("Error create group\n");
+ 		return PTR_ERR(default_group);
+ 	}
++	config_group_init(&cpu_mpam_subsys.su_group);
++	mutex_init(&cpu_mpam_subsys.su_mutex);
+ 	configfs_add_default_group(default_group, &cpu_mpam_subsys.su_group);
+ 
+ 	ret = configfs_register_subsystem(&cpu_mpam_subsys);
+-	if (ret) {
+-		mutex_destroy(&cpu_mpam_subsys.su_mutex);
+-		pr_err("Error while registering subsystem %d\n", ret);
+-		return ret;
+-	}
++	if (ret)
++		goto remove_groups;
+ 
+-	register_trace_android_vh_mpam_set(cpu_mpam_switch_task, NULL);
++	ret = register_trace_android_vh_mpam_set(cpu_mpam_switch_task, NULL);
++	if (!ret)
++		return 0;
+ 
+-	return 0;
++	configfs_unregister_subsystem(&cpu_mpam_subsys);
++remove_groups:
++	configfs_remove_default_groups(&cpu_mpam_subsys.su_group);
++	mutex_destroy(&cpu_mpam_subsys.su_mutex);
++	return ret;
+ }
+ 
+ static void cpu_mpam_configfs_remove(void)
+ {
+ 	configfs_unregister_subsystem(&cpu_mpam_subsys);
++	configfs_remove_default_groups(&cpu_mpam_subsys.su_group);
++	mutex_destroy(&cpu_mpam_subsys.su_mutex);
+ 	unregister_trace_android_vh_mpam_set(cpu_mpam_switch_task, NULL);
++	tracepoint_synchronize_unregister();
+ }
+ 
+ static inline bool is_mpam_available(void)
+@@ -691,8 +692,8 @@ static int cpu_mpam_probe(struct platform_device *pdev)
+ 
+ 	for_each_child_of_node(pdev->dev.of_node, node) {
+ 		ret = of_property_read_u32(node, "qcom,msc-id", &mscid);
+-		of_property_read_string(node, "qcom,msc-name", &msc_name_dt);
+-		if (ret || mscid >= MSC_MAX || IS_ERR_OR_NULL(msc_name_dt))
++		if (ret || mscid >= MSC_MAX ||
++		    of_property_read_string(node, "qcom,msc-name", &msc_name_dt))
+ 			continue;
+ 		mpam_mscs[i].msc_id = mscid;
+ 		mpam_mscs[i].msc_name = msc_name_dt;
+@@ -701,12 +702,13 @@ static int cpu_mpam_probe(struct platform_device *pdev)
+ 	mpam_msc_cnt = i;
+ 
+ 	for (i = 0; i < mpam_msc_cnt; i++) {
+-		mpam_param.msc_id = i;
++		mscid = mpam_mscs[i].msc_id;
++		mpam_param.msc_id = mscid;
+ 		mpam_param.part_id = PARTID_MAX - 1;
+-		ret = qcom_mpam_get_cache_partition(&mpam_param, &mpam_default_val[i]);
++		ret = qcom_mpam_get_cache_partition(&mpam_param, &mpam_default_val[mscid]);
+ 		if (ret) {
+ 			dev_err(&pdev->dev, "Error getting default value %d\n", ret);
+-			mpam_default_val[i].cpbm = UINT_MAX;
++			mpam_default_val[mscid].cpbm = UINT_MAX;
+ 		}
+ 	}
+ 
+@@ -724,8 +726,9 @@ static int cpu_mpam_probe(struct platform_device *pdev)
+ 	}
+ 	if (can_monitor) {
+ 		for (i = 0; i < mpam_msc_cnt; i++) {
+-			mpam_default_val[i].capacity = 100;
+-			mpam_default_val[i].dspri = 0;
++			mscid = mpam_mscs[i].msc_id;
++			mpam_default_val[mscid].capacity = 100;
++			mpam_default_val[mscid].dspri = 0;
+ 		}
+ 	}
+ 
 diff --git a/drivers/soc/qcom/qbt_handler.c b/drivers/soc/qcom/qbt_handler.c
 index be51519..e58b30e 100644
 --- a/drivers/soc/qcom/qbt_handler.c
@@ -2807,10 +3051,19 @@ index feeb548..87cab3f 100644
  	EM(UFS_QUERY_COMP,  "query_complete")       \
  	EM(UFS_QUERY_ERR,   "query_complete_err")       \
 diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
-index 5c052fb..ecea8b0 100755
+index 5c052fb..766af11 100755
 --- a/drivers/ufs/host/ufs-qcom.c
 +++ b/drivers/ufs/host/ufs-qcom.c
-@@ -2849,15 +2849,6 @@ static void ufs_qcom_save_host_ptr(struct ufs_hba *hba)
+@@ -2556,6 +2556,8 @@ static void ufs_qcom_set_caps(struct ufs_hba *hba)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+ 
++	hba->caps |= UFSHCD_CAP_TEMP_NOTIF;
++
+ 	if (!host->disable_lpm) {
+ 		hba->caps |= UFSHCD_CAP_CLK_GATING |
+ 			UFSHCD_CAP_HIBERN8_WITH_CLK_GATING |
+@@ -2849,15 +2851,6 @@ static void ufs_qcom_save_host_ptr(struct ufs_hba *hba)
  		dev_err(hba->dev, "invalid host index %d\n", id);
  }
  
@@ -2826,7 +3079,7 @@ index 5c052fb..ecea8b0 100755
  static struct qos_cpu_group *cpu_to_group(struct ufs_qcom_qos_req *r,
  					  unsigned int cpu)
  {
-@@ -2905,7 +2896,7 @@ static int ufs_qcom_update_qos_constraints(struct qos_cpu_group *qcg,
+@@ -2905,7 +2898,7 @@ static int ufs_qcom_update_qos_constraints(struct qos_cpu_group *qcg,
  	return 0;
  }
  
@@ -2835,7 +3088,7 @@ index 5c052fb..ecea8b0 100755
  {
  	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
  	struct qos_cpu_group *qcg;
-@@ -2913,7 +2904,7 @@ static void ufs_qcom_qos(struct ufs_hba *hba, int tag)
+@@ -2913,7 +2906,7 @@ static void ufs_qcom_qos(struct ufs_hba *hba, int tag)
  
  	if (!host->ufs_qos)
  		return;
@@ -2844,7 +3097,7 @@ index 5c052fb..ecea8b0 100755
  	if (cpu < 0)
  		return;
  	qcg = cpu_to_group(host->ufs_qos, cpu);
-@@ -4022,8 +4013,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
+@@ -4022,8 +4015,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
  	ufs_qcom_init_sysfs(hba);
  	ufs_qcom_init_bus_vote_sysfs(host);
  
@@ -2854,7 +3107,7 @@ index 5c052fb..ecea8b0 100755
  							  "ufs",
  							  dev,
  							  &ufs_thermal_ops);
-@@ -5392,6 +5382,8 @@ static int ufs_qcom_config_esi(struct ufs_hba *hba)
+@@ -5392,6 +5384,8 @@ static int ufs_qcom_config_esi(struct ufs_hba *hba)
  
  static void ufs_qcom_config_scsi_dev(struct scsi_device *sdev)
  {
@@ -2863,7 +3116,7 @@ index 5c052fb..ecea8b0 100755
  #if IS_ENABLED(CONFIG_OPLUS_UFS_DRIVER)
  	ufs_oplus_init_sdev(sdev);
  #endif
-@@ -6192,7 +6184,7 @@ static int ufs_qcom_init_sysfs(struct ufs_hba *hba)
+@@ -6192,7 +6186,7 @@ static int ufs_qcom_init_sysfs(struct ufs_hba *hba)
  }
  
  static void ufs_qcom_hook_send_command(void *param, struct ufs_hba *hba,
@@ -2872,7 +3125,7 @@ index 5c052fb..ecea8b0 100755
  {
  	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
  	unsigned long flags;
-@@ -6205,23 +6197,23 @@ static void ufs_qcom_hook_send_command(void *param, struct ufs_hba *hba,
+@@ -6205,23 +6199,23 @@ static void ufs_qcom_hook_send_command(void *param, struct ufs_hba *hba,
  		spin_unlock_irqrestore(hba->host->host_lock, flags);
  	}
  
@@ -2903,7 +3156,7 @@ index 5c052fb..ecea8b0 100755
  						ufshcd_readl(hba,
  							REG_UTP_TRANSFER_REQ_DOOR_BELL),
  						sz);
-@@ -6236,14 +6228,14 @@ static void ufs_qcom_hook_send_command(void *param, struct ufs_hba *hba,
+@@ -6236,14 +6230,14 @@ static void ufs_qcom_hook_send_command(void *param, struct ufs_hba *hba,
  			struct ufs_hw_queue *hwq = &hba->uhq[idx];
  
  			ufs_qcom_log_str(host, "<,%x,%d,%d,%d\n",
@@ -2922,7 +3175,7 @@ index 5c052fb..ecea8b0 100755
  						hwq->id,
  						sz);
  		}
-@@ -6251,7 +6243,7 @@ static void ufs_qcom_hook_send_command(void *param, struct ufs_hba *hba,
+@@ -6251,7 +6245,7 @@ static void ufs_qcom_hook_send_command(void *param, struct ufs_hba *hba,
  }
  
  static void ufs_qcom_hook_compl_command(void *param, struct ufs_hba *hba,
@@ -2931,7 +3184,7 @@ index 5c052fb..ecea8b0 100755
  {
  
  	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
-@@ -6266,21 +6258,21 @@ static void ufs_qcom_hook_compl_command(void *param, struct ufs_hba *hba,
+@@ -6266,21 +6260,21 @@ static void ufs_qcom_hook_compl_command(void *param, struct ufs_hba *hba,
  		spin_unlock_irqrestore(hba->host->host_lock, flags);
  	}
  
@@ -2959,7 +3212,7 @@ index 5c052fb..ecea8b0 100755
  						ufshcd_readl(hba,
  							REG_UTP_TRANSFER_REQ_DOOR_BELL),
  						sz);
-@@ -6298,14 +6290,14 @@ static void ufs_qcom_hook_compl_command(void *param, struct ufs_hba *hba,
+@@ -6298,14 +6292,14 @@ static void ufs_qcom_hook_compl_command(void *param, struct ufs_hba *hba,
  			struct ufs_hw_queue *hwq = &hba->uhq[idx];
  
  			ufs_qcom_log_str(host, ">,%x,%d,%d,%d\n",
@@ -2978,7 +3231,7 @@ index 5c052fb..ecea8b0 100755
  						hwq->id,
  						sz);
  		}
-@@ -6363,11 +6355,6 @@ static void ufs_qcom_hook_check_int_errors(void *param, struct ufs_hba *hba,
+@@ -6363,11 +6357,6 @@ static void ufs_qcom_hook_check_int_errors(void *param, struct ufs_hba *hba,
  	}
  }
  
@@ -2990,7 +3243,7 @@ index 5c052fb..ecea8b0 100755
  /*
   * Refer: common/include/trace/hooks/ufshcd.h for available hooks
   */
-@@ -6383,7 +6370,6 @@ static void ufs_qcom_register_hooks(void)
+@@ -6383,7 +6372,6 @@ static void ufs_qcom_register_hooks(void)
  				ufs_qcom_hook_send_tm_command, NULL);
  	register_trace_android_vh_ufs_check_int_errors(
  				ufs_qcom_hook_check_int_errors, NULL);
@@ -3381,7 +3634,7 @@ index 12c232d..c33760f 100644
  EXPORT_SYMBOL_GPL(gh_rm_virq_to_irq);
  
 diff --git a/gen/autoconf_vendor.h b/gen/autoconf_vendor.h
-index 97147c1..7eb45e9 100644
+index 3e23fd3..28d2435 100644
 --- a/gen/autoconf_vendor.h
 +++ b/gen/autoconf_vendor.h
 @@ -1,5 +1,6 @@
@@ -3390,6 +3643,16 @@ index 97147c1..7eb45e9 100644
 +#define CONFIG_QCOM_PDR_HELPERS_MODULE 1
  #ifndef CONFIG_ARCH_SUN
  #define CONFIG_ARCH_SUN 1
+ #endif
+@@ -177,9 +178,6 @@
+ #ifndef CONFIG_HVC_GUNYAH_MODULE
+ #define CONFIG_HVC_GUNYAH_MODULE 1
+ #endif
+-#ifndef CONFIG_HWMON_MODULE
+-#define CONFIG_HWMON_MODULE 1
+-#endif
+ #ifndef CONFIG_HWSPINLOCK_QCOM_MODULE
+ #define CONFIG_HWSPINLOCK_QCOM_MODULE 1
  #endif
 diff --git a/include/dt-bindings/interconnect/qcom,icc.h b/include/dt-bindings/interconnect/qcom,icc.h
 new file mode 100644

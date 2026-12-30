@@ -25,7 +25,7 @@ with (vendor_work / 'verified.tsv').open() as f:
 
 added = set(rows) - prev
 listed = set((work / 'audcam.list').read_text().splitlines())
-check(len(prev) == 344 and len(added) == 64 and added == listed and prev < set(rows),
+check(len(prev) == 343 and len(added) == 64 and added == listed and prev < set(rows),
       f'Unexpected audcam module set: prev={len(prev)} added={len(added)} listed={len(listed)}')
 
 required_imports = {

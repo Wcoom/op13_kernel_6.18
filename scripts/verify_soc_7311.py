@@ -60,7 +60,7 @@ for table in tables:
 
 all_paths = {str(p.relative_to(stage)) for p in stage.rglob('*.ko')}
 vendor = expected(soc)
-check(len(vendor) == 249, 'Unexpected SoC set size')
+check(len(vendor) == 248, 'Unexpected SoC set size')
 media_tables = [media / d for d in (work / 'media.dirs').read_text().splitlines()] if media.exists() else []
 if media.exists():
     for table in media_tables:

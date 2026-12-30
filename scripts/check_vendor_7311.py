@@ -25,7 +25,7 @@ with (media_work / 'verified.tsv').open() as f:
 
 added = set(rows) - prev
 listed = set((work / 'vendor.list').read_text().splitlines())
-check(len(prev) == 285 and len(added) == 59 and added == listed and prev < set(rows),
+check(len(prev) == 284 and len(added) == 59 and added == listed and prev < set(rows),
       f'Unexpected vendor module set: prev={len(prev)} added={len(added)} listed={len(listed)}')
 
 required_imports = {

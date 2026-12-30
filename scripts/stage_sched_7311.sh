@@ -20,7 +20,9 @@ extract_sched_source mods8750 vendor/oplus/kernel/cpu cpu \
     sched/sched_assist sched/frame_boost sched/sched_tune/tune.h cpufreq_bouncing oplus_overload close_loop
 extract_sched_source msm8750 kernel/sched/walt penalty penalty.c penalty.h
 extract_sched_source hmbird vendor_ext/oplus_bsp_sched_ext hmbird .
-mkdir -p "$W/walt" "$W/inc/linux/sched"
+mkdir -p "$W/walt" "$W/inc/linux/sched" "$W/cpu_mpam"
+# Both modules access mpam_part_id through the patched OP13 WALT header.
+cp "$S/drivers/soc/qcom/mpam/cpu_mpam.c" "$W/cpu_mpam/"
 cp "$S/include/linux/sched/walt.h" "$W/inc/linux/sched/"
 cp "$S"/kernel/sched/walt/*.[ch] "$W/walt/"
 cd "$W"
@@ -31,7 +33,7 @@ cp hmbird/hmbird_common.h cpu/sched/sched_assist/
 sed -i 's/\r$//' cpu/sched/sched_assist/sa_ddl.[ch] penalty/penalty.[ch]
 git -c core.whitespace=cr-at-eol apply --check "$ROOT/scripts/sched-7311.patch"
 git -c core.whitespace=cr-at-eol apply "$ROOT/scripts/sched-7311.patch"
-test -s walt/Kbuild && test -s hmbird/Kbuild && test -s cpu/sched/sched_assist/Kbuild || exit 1
+test -s walt/Kbuild && test -s cpu_mpam/Kbuild && test -s hmbird/Kbuild && test -s cpu/sched/sched_assist/Kbuild || exit 1
 ln -s ../../cpu/sched/sched_assist/sa_common.h inc/linux/sa_common.h
 ln -s ../../cpu/cpufreq_bouncing/cpufreq_bouncing.h inc/linux/cpufreq_bouncing.h
 ln -s ../../cpu/oplus_overload/task_overload.h inc/linux/task_overload.h

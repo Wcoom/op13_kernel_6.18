@@ -72,6 +72,7 @@ check_release_config() {
                ANDROID_VENDOR_OEM_DATA CGROUP_FREEZER CFS_BANDWIDTH NETFILTER IPV6 \
                PREEMPT_LAZY RCU_LAZY RCU_NOCB_CPU RCU_NOCB_CPU_DEFAULT_ALL WQ_POWER_EFFICIENT_DEFAULT \
                KFENCE KFENCE_DEFERRABLE TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE \
+               TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE BPF_UNPRIV_DEFAULT_OFF HWMON SCSI_UFS_HWMON \
                PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG PSTORE_COMPRESS \
                DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES MODULE_ALLOW_BTF_MISMATCH \
                TRACING FTRACE KPROBES BPF_EVENTS MQ_IOSCHED_DEADLINE BLK_CGROUP \
@@ -106,7 +107,8 @@ check_release_config() {
         echo 'build_release_7311: need CONFIG_DEFAULT_NET_SCH="fq"' >&2
         exit 1
     }
-    for off in HUGETLB_PAGE ZRAM ZSWAP ARM64_SVE ARM64_SME ARM_SPE_PMU \
+    for off in TRANSPARENT_HUGEPAGE_SHMEM_HUGE_NEVER \
+               HUGETLB_PAGE ZRAM ZSWAP ARM64_SVE ARM64_SME ARM_SPE_PMU \
                PREEMPT RCU_LAZY_DEFAULT_OFF SCHED_SMT SCHED_PROXY_EXEC \
                IOSCHED_BFQ BLK_DEBUG_FS BLK_WBT BLK_CGROUP_IOCOST F2FS_IOSTAT \
                SLUB_DEBUG MEM_ALLOC_PROFILING DEBUG_MEMORY_INIT RCU_TRACE KUNIT DAMON; do
@@ -143,6 +145,8 @@ GKI_CMDLINE=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$C/arch/arm64/configs/g
     -e WQ_POWER_EFFICIENT_DEFAULT \
     -e KFENCE -e KFENCE_DEFERRABLE --set-val KFENCE_SAMPLE_INTERVAL 500 --set-val KFENCE_NUM_OBJECTS 63 \
     -e TRANSPARENT_HUGEPAGE -e TRANSPARENT_HUGEPAGE_MADVISE \
+    -d TRANSPARENT_HUGEPAGE_SHMEM_HUGE_NEVER -e TRANSPARENT_HUGEPAGE_SHMEM_HUGE_ADVISE \
+    -e BPF_UNPRIV_DEFAULT_OFF -e HWMON -e SCSI_UFS_HWMON \
     -e PSTORE -e PSTORE_RAM -e PSTORE_CONSOLE -e PSTORE_PMSG -e PSTORE_COMPRESS \
     -d IOSCHED_BFQ -d BLK_DEBUG_FS -d BLK_WBT -d BLK_CGROUP_IOCOST -d F2FS_IOSTAT \
     -d SLUB_DEBUG -d MEM_ALLOC_PROFILING -d DEBUG_MEMORY_INIT -d RCU_TRACE -d KUNIT -d DAMON \
@@ -160,7 +164,7 @@ rm -rf "$GKI_STAGE" && mkdir -p "$GKI_STAGE"
 "${GKI_MAKE[@]}" -j"$JOBS" modules_install INSTALL_MOD_STRIP=1 INSTALL_MOD_PATH="$GKI_STAGE"
 VARIANT=release python3 -I "$ROOT/scripts/verify_gki_7311.py" "$GKI_STAGE"
 
-# 2. Build & verify all 408 external modules (SoC 249 + Media 36 + Vendor 59 + Audcam 64)
+# 2. Build & verify all 407 external modules (SoC 248 + Media 36 + Vendor 59 + Audcam 64)
 export VARIANT=release
 bash "$ROOT/scripts/test_soc_7311.sh" "$GKI_STAGE" | tee "$ROOT/out/release-soc.log"
 SOC_WORK=$(sed -n 's/^SoC work: //p' "$ROOT/out/release-soc.log" | tail -1)
@@ -231,6 +235,7 @@ cp "$M/modules.alias" "$M/modules.softdep" "$M/modules.builtin" "$M/modules.buil
 # batch, ahead of HMBird and HANS, outside parallel first-stage init.
 cat > "$B/late-extras.list" <<'EOF'
 sched-walt
+cpu_mpam
 sched-penalty
 cpufreq_bouncing
 oplus_bsp_sched_assist

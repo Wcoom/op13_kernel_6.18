@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the staged scheduler sources, or the eight newly signed module files."""
+"""Check the staged scheduler sources, or the nine newly signed module files."""
 import re
 import runpy
 import sys
@@ -7,7 +7,7 @@ from pathlib import Path
 
 NAMES = {
     "oplus_bsp_sched_assist", "oplus_bsp_frame_boost", "oplus_bsp_task_overload",
-    "cpufreq_bouncing", "sched-walt", "sched-penalty", "oplus_bsp_close_loop",
+    "cpufreq_bouncing", "sched-walt", "cpu_mpam", "sched-penalty", "oplus_bsp_close_loop",
     "oplus_bsp_sched_ext",
 }
 
@@ -98,6 +98,12 @@ def check_modules(symvers, existing, signed):
                 providers.setdefault(sym, []).append((path.name, value))
             if directory == signed:
                 imports[path.name] = crc["imports"](data, sections)
+    # Without CONFIG_QTI_MPAM the vendor header provides no-op stubs.
+    required = {"__tracepoint_android_vh_mpam_set", "android_task_vendor_data",
+                "qcom_mpam_get_version", "qcom_mpam_get_cache_partition",
+                "qcom_mpam_set_cache_partition", "qcom_mpam_config_monitor"}
+    missing = required - imports["cpu_mpam.ko"].keys()
+    require(not missing, f"cpu_mpam missing imports {sorted(missing)}")
     count = 0
     for name, symbols in imports.items():
         require(symbols, f"no modversions in {name}")

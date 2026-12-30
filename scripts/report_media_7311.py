@@ -41,7 +41,7 @@ def verify(path, excluded, failures):
     print(f'{path.name}: {len(expected - excluded - failures)}/{len(expected - excluded)} loaded, guest {state}')
 
 
-check(len(expected) == 285 and len(extra) == 36 and extra <= expected, 'Unexpected module manifest')
+check(len(expected) == 284 and len(extra) == 36 and extra <= expected, 'Unexpected module manifest')
 verify(full, set(), skip)
 verify(virt, skip, set())
 rows = ['module\tgroup\tall\tvirt']

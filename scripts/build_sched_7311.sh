@@ -18,14 +18,14 @@ REL=$(head -1 "$O/include/config/kernel.release")
 [[ "$REL" == 7.3.11-bushi.love ]] || { echo "sched: wrong release $REL" >&2; exit 1; }
 for opt in ARM64 RUST MODULES MODULE_SIG_SHA256 TRACEPOINTS SCHED_CLASS_EXT SCHED_BORE ANDROID_VENDOR_HOOKS ANDROID_VENDOR_OEM_DATA \
         ANDROID_BINDER_IPC_RUST ARCH_WANTS_DYNAMIC_TASK_STRUCT CGROUP_SCHED FAIR_GROUP_SCHED \
-        SYSCTL UCLAMP_TASK BPF_SYSCALL DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES MODULE_SIG MODVERSIONS; do
+        SYSCTL UCLAMP_TASK CONFIGFS_FS BPF_SYSCALL DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES MODULE_SIG MODVERSIONS; do
     grep -qx "CONFIG_$opt=y" "$O/.config" || { echo "sched: need CONFIG_$opt=y" >&2; exit 1; }
 done
-for sym in op13_scx_find_user_dsq __tracepoint_android_vh_op13_binder_receive \
+for sym in __tracepoint_android_vh_mpam_set op13_scx_find_user_dsq __tracepoint_android_vh_op13_binder_receive \
         __tracepoint_android_rvh_replace_next_task_fair __tracepoint_android_vh_switching_to_scx; do
     grep -Fq $'\t'"$sym"$'\tvmlinux\t' "$O/Module.symvers" || { echo "sched: missing GKI export $sym" >&2; exit 1; }
 done
-for mod in minidump socinfo; do
+for mod in minidump socinfo mpam; do
     test -s "$K/$mod.ko" || { echo "sched: missing $mod.ko" >&2; exit 1; }
 done
 export KBUILD_KCONFIG="$O/Kconfig.pjz110"
@@ -68,6 +68,7 @@ build_sched_module cpu/sched/frame_boost oplus_bsp_frame_boost
 build_sched_module cpu/oplus_overload oplus_bsp_task_overload
 build_sched_module cpu/cpufreq_bouncing cpufreq_bouncing
 build_sched_module walt sched-walt
+build_sched_module cpu_mpam cpu_mpam
 build_sched_module penalty sched-penalty
 build_sched_module cpu/close_loop oplus_bsp_close_loop
 build_sched_module hmbird oplus_bsp_sched_ext

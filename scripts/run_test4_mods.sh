@@ -5,7 +5,7 @@ rm -rf out/${VARIANT}-check-*
 export VARIANT=${VARIANT:-test4} JOBS=${JOBS:-10}
 GKI_STAGE=${1:-/home/bushi/kernel/build-7.3.11/kernel/out/modules-7311.cv6fDZ}
 
-echo "=== [1/4] test4 SoC (249) ==="
+echo "=== [1/4] test4 SoC (248) ==="
 bash scripts/test_soc_7311.sh "$GKI_STAGE" | tee out/${VARIANT}-soc.log
 SOC_WORK=$(sed -n 's/^SoC work: //p' out/${VARIANT}-soc.log | tail -1)
 echo "SOC_WORK=$SOC_WORK"

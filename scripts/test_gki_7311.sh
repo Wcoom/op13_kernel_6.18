@@ -46,7 +46,7 @@ if [[ $variant == test4 || $variant == test4b ]]; then
         -e DEBUG_INFO_BTF -e MODULE_ALLOW_BTF_MISMATCH -e MEMCG_V1 \
         -e RUST -e GENDWARFKSYMS -d MODULE_SIG_SHA1 -e MODULE_SIG_SHA256 \
         --set-val LOG_BUF_SHIFT 18 \
-        -d HWMON -m CORESIGHT -e PID_IN_CONTEXTIDR -e CMDLINE_EXTEND \
+        -m CORESIGHT -e PID_IN_CONTEXTIDR -e CMDLINE_EXTEND \
         -e TMPFS_XATTR -e TMPFS_POSIX_ACL -e RD_ZSTD -e PSTORE_RAM \
         --set-str LOCALVERSION "-bushi.love-$variant" -d LOCALVERSION_AUTO
     if [[ $variant == test4b ]]; then
@@ -58,8 +58,10 @@ if [[ $variant == test4 || $variant == test4b ]]; then
 else
     "$src/scripts/config" --file "$out/.config" --set-str LOCALVERSION "-bushi.love-$variant" -d LOCALVERSION_AUTO
 fi
+# The shared SoC patch now relies on built-in hwmon for qti_amoled_ecm.
+"$src/scripts/config" --file "$out/.config" -e HWMON
 "${mk[@]}" olddefconfig
-for key in ARM64 ARM64_4K_PAGES MODULES MODVERSIONS RUST ANDROID_BINDER_IPC_RUST ASHMEM_RUST; do
+for key in ARM64 ARM64_4K_PAGES HWMON MODULES MODVERSIONS RUST ANDROID_BINDER_IPC_RUST ASHMEM_RUST; do
     grep -Fx "CONFIG_$key=y" "$out/.config" || { echo "Missing $key" >&2; exit 1; }
 done
 if [[ $variant == test2 || $variant == test4 || $variant == test4b ]]; then
@@ -76,7 +78,6 @@ if [[ $variant == test4 || $variant == test4b ]]; then
     done
     grep -Eq '^CONFIG_SND_SOC_HDMI_CODEC=[ym]$' "$out/.config" || { echo "Missing SND_SOC_HDMI_CODEC" >&2; exit 1; }
     grep -Fx '# CONFIG_STATIC_USERMODEHELPER is not set' "$out/.config" || { echo "STATIC_USERMODEHELPER still on" >&2; exit 1; }
-    grep -Fx '# CONFIG_HWMON is not set' "$out/.config" || { echo "HWMON still on" >&2; exit 1; }
     grep -q '^CONFIG_CMDLINE=".*kvm-arm.mode=protected.*bootconfig' "$out/.config" || { echo "GKI CMDLINE lost" >&2; exit 1; }
 fi
 "${mk[@]}" -j"$jobs" Image modules

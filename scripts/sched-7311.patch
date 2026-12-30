@@ -2473,6 +2473,14 @@ diff --git a/cpu/sched/sched_assist/trace_sched_assist.h b/cpu/sched/sched_assis
  #endif
  
  #undef TRACE_INCLUDE_FILE
+diff --git a/cpu_mpam/Kbuild b/cpu_mpam/Kbuild
+new file mode 100644
+--- /dev/null
++++ b/cpu_mpam/Kbuild
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-m += cpu_mpam.o
++ccflags-y += -DCONFIG_SCHED_WALT_MODULE=1
 diff --git a/hmbird/Kbuild b/hmbird/Kbuild
 --- a/hmbird/Kbuild
 +++ b/hmbird/Kbuild
@@ -3463,9 +3471,19 @@ new file mode 100644
 +sched-walt-y := walt.o boost.o sched_avg.o walt_halt.o core_ctl.o trace.o input-boost.o sysctl.o cpufreq_walt.o fixup.o walt_lb.o walt_rt.o walt_cfs.o walt_tp.o walt_config.o voter.o walt_cpufreq_cycle_cntr_driver.o walt_gclk_cycle_counter_driver.o walt_cycles.o debugfs.o pipeline.o smart_freq.o walt_storage_lb.o mvp_locking.o
 +ccflags-y += -I$(src) -DCONFIG_OPLUS_SYSTEM_KERNEL_QCOM=1 -DCONFIG_SCHED_WALT_MODULE=1 -DCONFIG_OPLUS_ADD_CORE_CTRL_MASK -DCONFIG_OPLUS_FEATURE_SCHED_ASSIST -DCONFIG_OPLUS_SCHED_HALT_MASK_PRT -DCONFIG_OPLUS_FEATURE_FRAME_BOOST -DCONFIG_OPLUS_FEATURE_SCHED_EXT -DCONFIG_OPLUS_FEATURE_GEAS -DCONFIG_OPLUS_FEATURE_CPU_CLOSE_LOOP
 diff --git a/walt/cpufreq_walt.c b/walt/cpufreq_walt.c
+index 8165618..5b91c94 100644
 --- a/walt/cpufreq_walt.c
 +++ b/walt/cpufreq_walt.c
-@@ -508,6 +508,59 @@
+@@ -291,7 +291,7 @@ out:
+ 	return freq;
+ }
+ 
+-void post_update_cleanups(struct waltgov_policy *wg_policy)
++static void post_update_cleanups(struct waltgov_policy *wg_policy)
+ {
+ 	struct cpufreq_policy *policy = wg_policy->policy;
+ 	int cpu;
+@@ -508,6 +508,59 @@ out:
  	return clamp(util, min_util, max_util);
  }
  
@@ -3525,7 +3543,7 @@ diff --git a/walt/cpufreq_walt.c b/walt/cpufreq_walt.c
  static unsigned long waltgov_get_util(struct waltgov_cpu *wg_cpu)
  {
  	struct rq *rq = cpu_rq(wg_cpu->cpu);
-@@ -531,6 +584,10 @@
+@@ -531,6 +584,10 @@ static unsigned long waltgov_get_util(struct waltgov_cpu *wg_cpu)
  static inline void max_and_reason(unsigned long *cur_util, unsigned long boost_util,
  		struct waltgov_cpu *wg_cpu, unsigned int reason)
  {
@@ -3536,6 +3554,24 @@ diff --git a/walt/cpufreq_walt.c b/walt/cpufreq_walt.c
  	if (boost_util && boost_util >= *cur_util) {
  		*cur_util = boost_util;
  		wg_cpu->reasons = reason;
+@@ -997,7 +1054,7 @@ static ssize_t boost_store(struct gov_attr_set *attr_set, const char *buf,
+  * values gathered from sysfs node in the internally maintained wg_policy
+  * structure data member, zone_util.
+  */
+-void update_util_inflate_factor(struct waltgov_tunables *tunables,
++static void update_util_inflate_factor(struct waltgov_tunables *tunables,
+ 		struct waltgov_policy *wg_policy)
+ {
+ 	unsigned long fmax, cap;
+@@ -1017,7 +1074,7 @@ void update_util_inflate_factor(struct waltgov_tunables *tunables,
+ 	}
+ }
+ 
+-void set_default_zone_util_pct_values(struct waltgov_tunables *tunables,
++static void set_default_zone_util_pct_values(struct waltgov_tunables *tunables,
+ 		struct waltgov_policy *wg_policy)
+ {
+ 	int i, j;
 diff --git a/walt/perf_trace_counters.h b/walt/perf_trace_counters.h
 --- a/walt/perf_trace_counters.h
 +++ b/walt/perf_trace_counters.h
@@ -3549,9 +3585,10 @@ diff --git a/walt/perf_trace_counters.h b/walt/perf_trace_counters.h
  #undef TRACE_INCLUDE_FILE
  #define TRACE_INCLUDE_FILE perf_trace_counters
 diff --git a/walt/sysctl.c b/walt/sysctl.c
+index 1249654..37ac4bf 100755
 --- a/walt/sysctl.c
 +++ b/walt/sysctl.c
-@@ -668,7 +668,7 @@
+@@ -668,7 +668,7 @@ unlock_mutex:
  	return ret;
  }
  
@@ -3560,7 +3597,88 @@ diff --git a/walt/sysctl.c b/walt/sysctl.c
  static void sched_update_updown_migrate_values(bool up)
  {
  	int i = 0;
-@@ -1221,7 +1221,7 @@
+@@ -695,7 +695,7 @@ static void sched_update_updown_migrate_values(bool up)
+ }
+ 
+ static DEFINE_MUTEX(sysctl_cgroup_mutex);
+-int sched_updown_migrate_handler(const struct ctl_table *table, int write,
++static int sched_updown_migrate_handler(const struct ctl_table *table, int write,
+ 				void __user *buffer, size_t *lenp,
+ 				loff_t *ppos)
+ {
+@@ -770,7 +770,7 @@ unlock_mutex:
+ }
+ 
+ 
+-int sched_cgroup_updown_migrate_handler(const struct ctl_table *table, int write,
++static int sched_cgroup_updown_migrate_handler(const struct ctl_table *table, int write,
+ 				void __user *buffer, size_t *lenp,
+ 				loff_t *ppos)
+ {
+@@ -900,7 +900,7 @@ static void sched_update_updown_early_migrate_values(bool up)
+ 	}
+ }
+ 
+-int sched_updown_early_migrate_handler(const struct ctl_table *table, int write,
++static int sched_updown_early_migrate_handler(const struct ctl_table *table, int write,
+ 				void __user *buffer, size_t *lenp,
+ 				loff_t *ppos)
+ {
+@@ -972,7 +972,7 @@ unlock_mutex:
+ 	return ret;
+ }
+ 
+-int sched_freq_cap_handler(const struct ctl_table *table, int write,
++static int sched_freq_cap_handler(const struct ctl_table *table, int write,
+ 		void __user *buffer, size_t *lenp,
+ 		loff_t *ppos)
+ {
+@@ -1017,7 +1017,7 @@ unlock_mutex:
+ 
+ static DEFINE_MUTEX(idle_enough_mutex);
+ 
+-int sched_idle_enough_handler(const struct ctl_table *table, int write,
++static int sched_idle_enough_handler(const struct ctl_table *table, int write,
+ 			      void __user *buffer, size_t *lenp,
+ 			      loff_t *ppos)
+ {
+@@ -1040,7 +1040,7 @@ unlock_mutex:
+ 	return ret;
+ }
+ 
+-int sched_idle_enough_clust_handler(const struct ctl_table *table, int write,
++static int sched_idle_enough_clust_handler(const struct ctl_table *table, int write,
+ 				    void __user *buffer, size_t *lenp,
+ 				    loff_t *ppos)
+ {
+@@ -1080,7 +1080,7 @@ unlock_mutex:
+ 
+ static DEFINE_MUTEX(util_thres_mutex);
+ 
+-int sched_cluster_util_thres_pct_handler(const struct ctl_table *table, int write,
++static int sched_cluster_util_thres_pct_handler(const struct ctl_table *table, int write,
+ 					 void __user *buffer, size_t *lenp,
+ 					 loff_t *ppos)
+ {
+@@ -1103,7 +1103,7 @@ unlock_mutex:
+ 	return ret;
+ }
+ 
+-int sched_cluster_util_thres_pct_clust_handler(const struct ctl_table *table, int write,
++static int sched_cluster_util_thres_pct_clust_handler(const struct ctl_table *table, int write,
+ 					       void __user *buffer, size_t *lenp,
+ 					       loff_t *ppos)
+ {
+@@ -1142,7 +1142,7 @@ unlock_mutex:
+ }
+ 
+ static DEFINE_MUTEX(load_sync_mutex);
+-int sched_load_sync_handler(const struct ctl_table *table, int write,
++static int sched_load_sync_handler(const struct ctl_table *table, int write,
+ 					       void __user *buffer, size_t *lenp,
+ 					       loff_t *ppos)
+ {
+@@ -1221,7 +1221,7 @@ unlock_mutex:
  	return ret;
  }
  
@@ -3569,7 +3687,7 @@ diff --git a/walt/sysctl.c b/walt/sysctl.c
  
  static int sysctl_sched_sibling_cluster_map[4] = {-1, -1, -1, -1};
  static int sched_sibling_cluster_handler(const struct ctl_table *table, int write,
-@@ -1681,7 +1681,7 @@
+@@ -1681,7 +1681,7 @@ static struct ctl_table input_boost_sysctls[] = {
  		.procname	= "input_boost_freq",
  		.data		= &sysctl_input_boost_freq,
  		.maxlen		= sizeof(unsigned int) * 8,
@@ -3633,7 +3751,7 @@ diff --git a/walt/input-boost.c b/walt/input-boost.c
  		return -EFAULT;
  
 diff --git a/walt/walt.c b/walt/walt.c
-index 574e6e9..5f4541b 100755
+index 574e6e9..9a51a48 100755
 --- a/walt/walt.c
 +++ b/walt/walt.c
 @@ -129,12 +129,12 @@ u64 walt_sched_clock(void)
@@ -3668,7 +3786,33 @@ index 574e6e9..5f4541b 100755
  		return false;
  
  	list_for_each_entry(p, &rq->cfs_tasks, se.group_node) {
-@@ -3759,7 +3760,7 @@ static void remove_task_from_group(struct task_struct *p)
+@@ -839,7 +840,7 @@ __cpu_util_freq_walt(int cpu, struct walt_cpu_load *walt_load, unsigned int *rea
+ #define PIPELINE_SYNC_VAL(first, second, x)       \
+ 	(max(first, mult_frac(second, x, 100)))
+ 
+-int other_sync_pct(unsigned long util_other)
++static int other_sync_pct(unsigned long util_other)
+ {
+ 	int pct;
+ 
+@@ -863,7 +864,7 @@ int other_sync_pct(unsigned long util_other)
+ 	return pct;
+ }
+ 
+-int prime_sync_pct(unsigned long util_prime)
++static int prime_sync_pct(unsigned long util_prime)
+ {
+ 	int pct;
+ 
+@@ -3107,7 +3108,6 @@ static void init_new_task_load(struct task_struct *p)
+ 	walt_flag_set(p, WALT_GIANT_BIT, 0);
+ }
+ 
+-int remove_heavy(struct walt_task_struct *wts);
+ static int __sched_set_group_id(struct task_struct *p, unsigned int group_id);
+ static void walt_task_dead(struct task_struct *p)
+ {
+@@ -3759,7 +3759,7 @@ static void remove_task_from_group(struct task_struct *p)
  #endif
  	list_del_init(&wts->grp_list);
  	rcu_assign_pointer(wts->grp, NULL);
@@ -3677,7 +3821,7 @@ index 574e6e9..5f4541b 100755
  
  	if (!list_empty(&grp->tasks)) {
  		empty_group = 0;
-@@ -3801,7 +3802,7 @@ add_task_to_group(struct task_struct *p, struct walt_related_thread_group *grp)
+@@ -3801,7 +3801,7 @@ add_task_to_group(struct task_struct *p, struct walt_related_thread_group *grp)
  #endif
  	list_add(&wts->grp_list, &grp->tasks);
  	rcu_assign_pointer(wts->grp, grp);
@@ -3686,7 +3830,7 @@ index 574e6e9..5f4541b 100755
  
  	_set_preferred_cluster(grp, wallclock);
  
-@@ -5212,8 +5213,9 @@ static void android_rvh_enqueue_task(void *unused, struct rq *rq,
+@@ -5212,8 +5212,9 @@ static void android_rvh_enqueue_task(void *unused, struct rq *rq,
  
  	/* catch double enqueue */
  	if (wts->prev_on_rq == 1) {
@@ -3698,7 +3842,7 @@ index 574e6e9..5f4541b 100755
  		double_enqueue = true;
  	}
  
-@@ -5302,9 +5304,10 @@ static void android_rvh_dequeue_task(void *unused, struct rq *rq,
+@@ -5302,9 +5303,10 @@ static void android_rvh_dequeue_task(void *unused, struct rq *rq,
  	walt_lockdep_assert_rq(rq, p);
  
  	if ((p->se.sched_delayed && wts->prev_on_rq == 1)) {
@@ -3712,7 +3856,7 @@ index 574e6e9..5f4541b 100755
  	}
  
  	/* Ignoring dequeue as previous delayed dequeue was already accounted */
-@@ -5317,7 +5320,7 @@ static void android_rvh_dequeue_task(void *unused, struct rq *rq,
+@@ -5317,7 +5319,7 @@ static void android_rvh_dequeue_task(void *unused, struct rq *rq,
  	 * an invalid failure.
  	 */
  	if (wts->prev_on_rq_cpu >= 0 && wts->prev_on_rq_cpu != cpu_of(rq) &&
@@ -3721,7 +3865,7 @@ index 574e6e9..5f4541b 100755
  		WALT_BUG(WALT_BUG_UPSTREAM, p, "dequeue cpu %d not same as enqueue %d\n",
  			 cpu_of(rq), wts->prev_on_rq_cpu);
  
-@@ -5326,8 +5329,9 @@ static void android_rvh_dequeue_task(void *unused, struct rq *rq,
+@@ -5326,8 +5328,9 @@ static void android_rvh_dequeue_task(void *unused, struct rq *rq,
  
  	/* catch double deq */
  	if (wts->prev_on_rq == 2) {
@@ -3733,7 +3877,7 @@ index 574e6e9..5f4541b 100755
  		double_dequeue = true;
  	}
  
-@@ -5812,6 +5816,8 @@ static void android_vh_switching_to_scx(void *unused, struct rq *rq, struct task
+@@ -5812,6 +5815,8 @@ static void android_vh_switching_to_scx(void *unused, struct rq *rq, struct task
  	memset(wts->curr_window_cpu, 0, sizeof(u32) * WALT_NR_CPUS);
  	memset(wts->prev_window_cpu, 0, sizeof(u32) * WALT_NR_CPUS);
  	wts->enqueue_after_migration = 0;
@@ -3742,7 +3886,7 @@ index 574e6e9..5f4541b 100755
  }
  #endif
  
-@@ -6104,7 +6110,7 @@ static void walt_init(struct work_struct *work)
+@@ -6104,7 +6109,7 @@ static void walt_init(struct work_struct *work)
  	if (atomic_cmpxchg(&already_inited, 0, 1))
  		return;
  
@@ -3751,7 +3895,7 @@ index 574e6e9..5f4541b 100755
  	BUG_ON(alloc_related_thread_groups());
  	init_clusters();
  	walt_init_tg_pointers();
-@@ -6179,6 +6185,8 @@ static void android_vh_update_topology_flags_workfn(void *unused, void *unused2)
+@@ -6179,6 +6184,8 @@ static void android_vh_update_topology_flags_workfn(void *unused, void *unused2)
  
  static int walt_module_init(void)
  {
@@ -3760,8 +3904,16 @@ index 574e6e9..5f4541b 100755
  	/* compile time checks for vendor data size */
  	WALT_VENDOR_DATA_SIZE_TEST(struct walt_task_group, struct task_group);
  
+@@ -6195,6 +6202,7 @@ static int walt_module_init(void)
+ }
+ 
+ module_init(walt_module_init);
++MODULE_DESCRIPTION("Qualcomm Window Assisted Load Tracking scheduler");
+ MODULE_LICENSE("GPL v2");
+ 
+ MODULE_SOFTDEP("pre: socinfo");
 diff --git a/walt/walt.h b/walt/walt.h
-index 4cdfb5e..d943848 100755
+index 4cdfb5e..63f84f3 100755
 --- a/walt/walt.h
 +++ b/walt/walt.h
 @@ -10,7 +10,7 @@
@@ -3788,7 +3940,24 @@ index 4cdfb5e..d943848 100755
  #ifdef CONFIG_HZ_300
  /*
   * Tick interval becomes to 3333333 due to
+@@ -404,6 +412,7 @@ extern int cpu_l2_sibling[WALT_NR_CPUS];
+ extern void sched_update_nr_prod(int cpu, int enq);
+ extern unsigned int walt_big_tasks(int cpu);
+ extern int walt_trailblazer_tasks(int cpu);
++extern bool trailblazer_on_prime(void);
+ extern int walt_giant_tasks(int cpu);
+ extern void walt_rotation_checkpoint(u64 window_start, int nr_giant);
+ extern void walt_fill_ta_data(struct core_ctl_notif_data *data);
+@@ -1645,6 +1654,7 @@ static inline void walt_lockdep_assert(int cond, int cpu, struct task_struct *p)
+ 	walt_lockdep_assert_held(&rq->__lock, cpu_of(rq), p)
+ 
+ extern int pipeline_check(struct walt_rq *wrq);
++extern void remove_heavy(struct walt_task_struct *wts);
+ extern void pipeline_rearrange(struct walt_rq *wrq, int need_assign_heavy);
+ extern void walt_configure_single_thread_pipeline(unsigned int val);
+ extern bool enable_load_sync(int cpu);
 diff --git a/walt/walt_cfs.c b/walt/walt_cfs.c
+index 3f6640e..3767fbf 100755
 --- a/walt/walt_cfs.c
 +++ b/walt/walt_cfs.c
 @@ -6,12 +6,9 @@
@@ -3804,19 +3973,27 @@ diff --git a/walt/walt_cfs.c b/walt/walt_cfs.c
  #if IS_ENABLED(CONFIG_OPLUS_FEATURE_SCHED_ASSIST)
  #include <sched_assist/sa_fair.h>
  #include <sched_assist/sa_common.h>
-@@ -1245,54 +1242,32 @@
+@@ -307,7 +304,7 @@ static inline bool walt_should_reject_fbt_cpu(struct walt_rq *wrq, struct task_s
+ 	return false;
+ }
+ 
+-bool select_prev_cpu_fastpath(int prev_cpu, int start_cpu, int order_index,
++static bool select_prev_cpu_fastpath(int prev_cpu, int start_cpu, int order_index,
+ 		struct task_struct *p)
+ {
+ 	struct walt_rq *prev_wrq = &per_cpu(walt_rq, prev_cpu);
+@@ -1245,54 +1242,32 @@ walt_select_task_rq_fair(void *unused, struct task_struct *p, int prev_cpu,
  	*target_cpu = walt_find_energy_efficient_cpu(p, prev_cpu, sync, sibling_count_hint);
  }
  
 -static void binder_set_priority_hook(void *data,
 -				struct binder_transaction *bndrtrans, struct task_struct *task)
--{
++/* The sync receiver, not the sender, is current in Rust Binder. */
++static void binder_set_priority_hook(void *data, struct task_struct *from, int *saved)
+ {
 -	struct walt_task_struct *wts = (struct walt_task_struct *)android_task_vendor_data(task);
 -	struct walt_task_struct *current_wts =
 -			(struct walt_task_struct *)android_task_vendor_data(current);
-+/* The sync receiver, not the sender, is current in Rust Binder. */
-+static void binder_set_priority_hook(void *data, struct task_struct *from, int *saved)
-+{
 +	struct walt_task_struct *wts = android_task_vendor_data(current);
 +	struct walt_task_struct *sender = android_task_vendor_data(from);
  
@@ -3854,30 +4031,26 @@ diff --git a/walt/walt_cfs.c b/walt/walt_cfs.c
 -		 */
  		wts->low_latency &= ~WALT_LOW_LATENCY_BINDER_BIT;
 -
--}
--
+ }
+ 
 -static void binder_restore_priority_hook(void *data,
 -				struct binder_transaction *bndrtrans, struct task_struct *task)
--{
++static void binder_restore_priority_hook(void *data, int saved)
+ {
 -	struct walt_task_struct *wts = (struct walt_task_struct *)android_task_vendor_data(task);
 -
 -	if (unlikely(walt_disabled))
 -		return;
--
++	struct walt_task_struct *wts = android_task_vendor_data(current);
+ 
 -	if (bndrtrans && wts->boost == TASK_BOOST_STRICT_MAX)
 -		wts->boost = bndrtrans->android_vendor_data1;
-+}
-+
-+static void binder_restore_priority_hook(void *data, int saved)
-+{
-+	struct walt_task_struct *wts = android_task_vendor_data(current);
-+
 +	if (!walt_disabled && saved != INT_MIN && wts->boost == TASK_BOOST_STRICT_MAX)
 +		wts->boost = saved;
  }
  
  /*
-@@ -1539,7 +1514,7 @@
+@@ -1539,7 +1514,7 @@ void walt_cfs_tick(struct rq *rq)
  	 * see if we can run any other task including MVP tasks.
  	 */
  	if (((skip_mvp != wrq->skip_mvp) ||
@@ -3886,7 +4059,7 @@ diff --git a/walt/walt_cfs.c b/walt/walt_cfs.c
  		resched_curr(rq);
  
  out:
-@@ -1623,7 +1598,6 @@
+@@ -1623,7 +1598,6 @@ preempt:
  		for (; se; se = NULL)
  #endif
  
@@ -3894,7 +4067,7 @@ diff --git a/walt/walt_cfs.c b/walt/walt_cfs.c
  static void walt_cfs_replace_next_task_fair(void *unused, struct rq *rq, struct task_struct **p,
  					    struct task_struct *prev)
  {
-@@ -1728,8 +1702,8 @@
+@@ -1728,8 +1702,8 @@ void walt_cfs_init(void)
  {
  	register_trace_android_rvh_select_task_rq_fair(walt_select_task_rq_fair, NULL);
  
@@ -3906,9 +4079,27 @@ diff --git a/walt/walt_cfs.c b/walt/walt_cfs.c
  	register_trace_android_rvh_check_preempt_wakeup_fair(walt_cfs_check_preempt_wakeup_fair,
  			NULL);
 diff --git a/walt/walt_halt.c b/walt/walt_halt.c
-index 4831193..98f3fe8 100755
+index 4831193..1959554 100755
 --- a/walt/walt_halt.c
 +++ b/walt/walt_halt.c
+@@ -52,7 +52,7 @@ static DEFINE_RAW_SPINLOCK(walt_drain_pending_lock);
+  * should prevent migrations for the detached task and disallow further
+  * changes to tsk_cpus_allowed.
+  */
+-void
++static void
+ detach_one_task_core(struct task_struct *p, struct rq *rq,
+ 		     struct list_head *tasks)
+ {
+@@ -63,7 +63,7 @@ detach_one_task_core(struct task_struct *p, struct rq *rq,
+ 	list_add(&p->se.group_node, tasks);
+ }
+ 
+-void attach_tasks_core(struct list_head *tasks, struct rq *rq)
++static void attach_tasks_core(struct list_head *tasks, struct rq *rq)
+ {
+ 	struct task_struct *p;
+ 
 @@ -116,10 +116,8 @@ static void migrate_tasks(struct rq *dead_rq, struct rq_flags *rf)
  	 */
  	update_rq_clock(rq);
@@ -3948,8 +4139,17 @@ index 4831193..98f3fe8 100755
  	if (wrq->enqueue_counter)
  		WALT_BUG(WALT_BUG_WALT, NULL, "cpu: %d task was re-enqueued", cpu_of(rq));
  
+@@ -280,7 +276,7 @@ static int __ref try_drain_rqs(void *data)
+ 	return 0;
+ }
+ 
+-void restrict_cpus_and_freq(struct cpumask *cpus)
++static void restrict_cpus_and_freq(struct cpumask *cpus)
+ {
+ 	struct cpumask restrict_cpus;
+ 	int cpu = 0;
 diff --git a/walt/walt_lb.c b/walt/walt_lb.c
-index aa5cb90..3de4672 100755
+index aa5cb90..c8be12b 100755
 --- a/walt/walt_lb.c
 +++ b/walt/walt_lb.c
 @@ -437,7 +437,7 @@ static int walt_lb_pull_tasks(int dst_cpu, int src_cpu,
@@ -4027,6 +4227,15 @@ index aa5cb90..3de4672 100755
  		*pulled_task = -1;
  
  	/* reset the idle time stamp if we pulled any task */
+@@ -1077,7 +1077,7 @@ repin:
+ }
+ 
+ /* run newidle balance as a result of an unhalt operation */
+-void walt_smp_newidle_balance(void *ignored)
++static void walt_smp_newidle_balance(void *ignored)
+ {
+ 	int cpu = raw_smp_processor_id();
+ 	struct rq *rq = cpu_rq(cpu);
 @@ -1265,7 +1265,7 @@ void sched_walt_oscillate(unsigned int busy_cpu)
  		 */
  		wts = (struct walt_task_struct *)android_task_vendor_data(p);
@@ -4037,9 +4246,18 @@ index aa5cb90..3de4672 100755
  				src_rq, &src_rq->active_balance_work);
  
 diff --git a/walt/core_ctl.c b/walt/core_ctl.c
-index 64bf629..73d734b 100755
+index 64bf629..3c1c45f 100755
 --- a/walt/core_ctl.c
 +++ b/walt/core_ctl.c
+@@ -1439,7 +1439,7 @@ bool now_is_sbt;
+  * note: depends on update_running_average
+  * note: must be called every window rollover
+  */
+-void sbt_ctl_check(u32 wakeup_ctr_sum)
++static void sbt_ctl_check(u32 wakeup_ctr_sum)
+ {
+ 	static int prev_is_sbt_windows;
+ 	now_is_sbt = core_ctl_is_sbt(prev_is_sbt_windows, wakeup_ctr_sum);
 @@ -1954,8 +1954,7 @@ static int cluster_init(const struct cpumask *mask)
  		state = &per_cpu(cpu_state, cpu);
  		state->cluster = cluster;
@@ -4113,3 +4331,108 @@ index 6179754..d9cf84a 100644
  				stop_walt_lb_active_migration,
  				src_rq, &src_rq->active_balance_work);
  		if (!ret) {
+diff --git a/walt/fixup.c b/walt/fixup.c
+index c27b245..b332da7 100755
+--- a/walt/fixup.c
++++ b/walt/fixup.c
+@@ -79,7 +79,7 @@ release_sem:
+ 	return found;
+ }
+ 
+-bool is_sched_lib_task(void)
++static bool is_sched_lib_task(void)
+ {
+ 	if (strnlen(sched_lib_task, LIB_PATH_LENGTH) == 0)
+ 		return false;
+diff --git a/walt/pipeline.c b/walt/pipeline.c
+index aa4f059..95ca4fc 100644
+--- a/walt/pipeline.c
++++ b/walt/pipeline.c
+@@ -260,7 +260,7 @@ static inline bool should_pipeline_pin_special(void)
+ }
+ 
+ #define PIPELINE_BIAS_WINDOW_SIZE 5
+-int find_heaviest_topapp(u64 window_start)
++static int find_heaviest_topapp(u64 window_start)
+ {
+ 	struct walt_related_thread_group *grp;
+ 	struct walt_task_struct *wts;
+@@ -661,7 +661,7 @@ static inline bool is_prime_worthy(struct walt_task_struct *wts)
+ 	return !task_fits_max(p, cpumask_last(&cpu_array[0][num_sched_clusters - 2]));
+ }
+ 
+-void rearrange_heavy(u64 window_start, bool force)
++static void rearrange_heavy(u64 window_start, bool force)
+ {
+ 	struct walt_task_struct *prime_wts = NULL;
+ 	struct walt_task_struct *other_wts = NULL;
+@@ -1007,7 +1007,7 @@ unlock:
+ 	raw_spin_unlock(&heavy_lock);
+ }
+ 
+-void rearrange_pipeline_preferred_cpus(u64 window_start)
++static void rearrange_pipeline_preferred_cpus(u64 window_start)
+ {
+ 	unsigned long flags;
+ 	struct walt_task_struct *wts;
+diff --git a/walt/trace.c b/walt/trace.c
+index c508fca..09cc81d 100644
+--- a/walt/trace.c
++++ b/walt/trace.c
+@@ -14,7 +14,7 @@ static inline void __window_data(u32 *dst, u32 *src)
+ }
+ 
+ struct trace_seq;
+-const char *__window_print(struct trace_seq *p, const u32 *buf, int buf_len)
++static const char *__window_print(struct trace_seq *p, const u32 *buf, int buf_len)
+ {
+ 	int i;
+ 	const char *ret = p->buffer + seq_buf_used(&p->seq);
+diff --git a/walt/walt_cpufreq_cycle_cntr_driver.c b/walt/walt_cpufreq_cycle_cntr_driver.c
+index 29d9392..be78b18 100644
+--- a/walt/walt_cpufreq_cycle_cntr_driver.c
++++ b/walt/walt_cpufreq_cycle_cntr_driver.c
+@@ -36,7 +36,7 @@ struct walt_cpufreq_data {
+ 
+ static struct walt_cpufreq_data cpufreq_data[MAX_CLUSTERS];
+ 
+-u64 walt_cpufreq_get_cpu_cycle_counter(int cpu, u64 wc)
++static u64 walt_cpufreq_get_cpu_cycle_counter(int cpu, u64 wc)
+ {
+ 	const struct walt_cpufreq_soc_data *soc_data;
+ 	struct cpufreq_counter *cpu_counter;
+diff --git a/walt/walt_gclk_cycle_counter_driver.c b/walt/walt_gclk_cycle_counter_driver.c
+index 2826bd6..d9af438 100644
+--- a/walt/walt_gclk_cycle_counter_driver.c
++++ b/walt/walt_gclk_cycle_counter_driver.c
+@@ -25,7 +25,7 @@ struct walt_ncc_data {
+ 
+ static struct walt_ncc_data ncc_data[MAX_CLUSTERS];
+ 
+-u64 walt_get_ncc_gclk_cycle_counter(int cpu, u64 wc)
++static u64 walt_get_ncc_gclk_cycle_counter(int cpu, u64 wc)
+ {
+ 	struct gclk_counter *ncc_counter;
+ 	struct walt_ncc_data *data;
+diff --git a/walt/walt_tp.c b/walt/walt_tp.c
+index e97b838..9be0b9b 100644
+--- a/walt/walt_tp.c
++++ b/walt/walt_tp.c
+@@ -49,7 +49,7 @@ static void setup_prev_cnts(u32 cpu, u32 cnten_val)
+ 	}
+ }
+ 
+-void tracectr_notifier(void *ignore, bool preempt,
++static void tracectr_notifier(void *ignore, bool preempt,
+ 			struct task_struct *prev, struct task_struct *next,
+ 			unsigned int prev_state)
+ {
+@@ -105,7 +105,7 @@ static void unregister_sched_switch_ctrs(void)
+ 	cpuhp_remove_state_nocalls(USE_CPUHP_STATE);
+ }
+ 
+-const struct cpumask *sched_trace_rd_span(struct root_domain *rd)
++static const struct cpumask *sched_trace_rd_span(struct root_domain *rd)
+ {
+ #ifdef CONFIG_SMP
+ 	return rd ? rd->span : NULL;
