@@ -61,4 +61,9 @@ git -c user.name=op13-local -c user.email=op13@localhost cherry-pick \
     34bbe022ab9238fcd429da558a73b7db792dae21 \
     "$ack_latest"
 test "$(git rev-parse HEAD^{tree})" = 4788aa775571eec24e297525193cf89fd848d262
+# 按锁定的 stable-queue series 完整合入 38 笔候选修复，保持 7.3.11。
+git apply --index --verbose ../../scripts/ack-7311-stable-queue.patch
+git -c user.name=op13-local -c user.email=op13@localhost commit --quiet \
+    -m "合入 Linux 7.3.11 稳定候选队列（38 笔）"
+test "$(git rev-parse HEAD^{tree})" = 58100c8ee9f03e1b92dc2a0473f8d450d528aa9d
 git show -s --format='%H %T %s'

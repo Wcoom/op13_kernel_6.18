@@ -1,0 +1,1867 @@
+Linux 7.3.11 稳定候选队列（按 series 原序完整合入）
+来源：https://git.kernel.org/pub/scm/linux/kernel/git/stable/stable-queue.git
+提交：a30cc9c96d1a35e5ea58c3cecf26c9fa51c4c9f5
+输入树：4788aa775571eec24e297525193cf89fd848d262
+结果树：58100c8ee9f03e1b92dc2a0473f8d450d528aa9d
+补丁总数：38；不修改内核版本号。
+
+补丁标题：
+01. qnx6: fix divide-by-zero and silent magic check in qnx6_mmi_fill_super()
+02. KVM: s390: Move some skey functions to headers
+03. Bluetooth: hci_conn: Introduce HCI_QUIRK_BROKEN_HCI_TRANSPORT_UNIT_SIZE
+04. Bluetooth: btusb: Fix broken HFP over HCI data path for Intel controllers
+05. Bluetooth: btusb: Fix broken HFP over HCI data path for Intel 8087:0a2a
+06. block: don't take i_rwsem in blkdev_llseek()
+07. Bluetooth: hci_serdev: Unregister HCI before freeing the TX buffer
+08. Bluetooth: hci_serdev: serialize receive callbacks with protocol teardown
+09. KVM: s390: Fix idte_crste() clobber and table type
+10. KVM: s390: Improve unmapping of large ranges
+11. KVM: s390: Do not unnecessarily drop the soft-dirty bit
+12. Revert "arm64: dts: allwinner: a523: drop the PA GPIO interrupt"
+13. platform/x86/amd/pmf: Fix memory leak in NPU metrics query
+14. drm/amd/display: reject invalid per-mode FreeSync timing
+15. drm/amd/display: align VRR timing gate with FreeSync module
+16. ACPI: video: add backlight=native DMI quirk on Acer Nitro AN515-58
+17. io_uring/io-wq: don't change the io-wq CPU mask on CPU hotplug
+18. io_uring/net: restore msg_controllen on compat sendmsg retry
+19. io_uring/fdinfo: don't skip the SQE after a 128-byte one
+20. io_uring/futex: don't fail a cancelled futexv wait that got woken
+21. io_uring/kbuf: keep ring buffer selection length within MAX_RW_COUNT
+22. io_uring/net: cap a non-bundle multishot recv at the remaining limit
+23. io_uring/zcrx: reclaim returned fallback buffers before ENOMEM
+24. io_uring/zcrx: check the DMA address alignment of large rx buffers
+25. io_uring/napi: use ktime_get() to avoid 32-bit overflow in busy polling
+26. io_uring: avoid 32-bit overflow of min_wait_usec in io_get_ext_arg()
+27. io_uring/waitid: don't copy siginfo on cancellation
+28. io_uring/memmap: give ring mappings the kernel's cache colour
+29. io_uring: restore fixed files when pipe setup fails
+30. io_uring/waitid: hash requests that wait for a specific pid
+31. io_uring: flush deferred completions in io_req_post_cqe32()
+32. io_uring/net: cap a non-bundle multishot recv per invocation
+33. io_uring: clear REQ_F_FORCE_ASYNC when reissuing a request
+34. io_uring/rw: don't reissue requests that were issued blocking
+35. io_uring/wait: clamp min_events as unsigned
+36. io_uring/net: recheck buffer exhaustion before continuing bundled sends
+37. io_uring/net: don't retry MSG_WAITALL receives on SOCK_SEQPACKET
+38. wifi: rtw88: usb: reject oversized RX packets
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+index fc4d714a96eaadee373cd1bb8333d37c1f518bdc..85ef492ffeae791026de0d5f69c7115d8eabab4c 100644
+--- a/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun55i-a523.dtsi
+@@ -129,7 +129,8 @@ gpu: gpu@1800000 {
+ 		pio: pinctrl@2000000 {
+ 			compatible = "allwinner,sun55i-a523-pinctrl";
+ 			reg = <0x2000000 0x800>;
+-			interrupts = <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>,
++			interrupts = <GIC_SPI 67 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 71 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 73 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 75 IRQ_TYPE_LEVEL_HIGH>,
+diff --git a/arch/s390/kvm/gmap/dat.c b/arch/s390/kvm/gmap/dat.c
+index 44beaf367df7d3b894333738356896e728157d57..12e175d0bc19ea2a8c197543d45cbf4e119da697 100644
+--- a/arch/s390/kvm/gmap/dat.c
++++ b/arch/s390/kvm/gmap/dat.c
+@@ -159,32 +159,6 @@ bool __must_check dat_crstep_xchg_atomic(union crste *crstep, union crste old, u
+ 	return cspg_crste(crstep, old, new);
+ }
+ 
+-static void dat_set_storage_key_from_pgste(union pte pte, union pgste pgste)
+-{
+-	union skey nkey = { .acc = pgste.acc, .fp = pgste.fp };
+-
+-	page_set_storage_key(pte_origin(pte), nkey.skey, 0);
+-}
+-
+-static void dat_move_storage_key(union pte old, union pte new)
+-{
+-	page_set_storage_key(pte_origin(new), page_get_storage_key(pte_origin(old)), 1);
+-}
+-
+-static union pgste dat_save_storage_key_into_pgste(union pte pte, union pgste pgste)
+-{
+-	union skey skey;
+-
+-	skey.skey = page_get_storage_key(pte_origin(pte));
+-
+-	pgste.acc = skey.acc;
+-	pgste.fp = skey.fp;
+-	pgste.gr |= skey.r;
+-	pgste.gc |= skey.c;
+-
+-	return pgste;
+-}
+-
+ union pgste __dat_ptep_xchg(union pte *ptep, union pgste pgste, union pte new, gfn_t gfn,
+ 			    union asce asce, bool uses_skeys)
+ {
+diff --git a/arch/s390/kvm/gmap/dat.h b/arch/s390/kvm/gmap/dat.h
+index d840500b442d9b4518b472630ae51a40e389526f..99d5bcd07f9447c02a543c135706528dea9a3224 100644
+--- a/arch/s390/kvm/gmap/dat.h
++++ b/arch/s390/kvm/gmap/dat.h
+@@ -630,20 +630,22 @@ static __always_inline void idte_crste(union crste *crstep, gfn_t gfn, unsigned
+ 	unsigned long table_origin = __pa(crste_table_start(crstep));
+ 	unsigned long gaddr = gfn_to_gpa(gfn) & HPAGE_MASK;
+ 
++	table_origin |= crstep->val & _REGION_ENTRY_TYPE_MASK;
++
+ 	if (__builtin_constant_p(opt) && opt == 0) {
+ 		/* flush without guest asce */
+ 		asm volatile("idte	%[table_origin],0,%[gaddr],%[local]"
+ 			: "+m" (*crstep)
+ 			: [table_origin] "a" (table_origin), [gaddr] "a" (gaddr),
+ 			  [local] "i" (local)
+-			: "cc");
++			: "cc", "memory");
+ 	} else {
+ 		/* flush with guest asce */
+ 		asm volatile("idte %[table_origin],%[asce],%[gaddr_opt],%[local]"
+ 			: "+m" (*crstep)
+ 			: [table_origin] "a" (table_origin), [gaddr_opt] "a" (gaddr | opt),
+ 			  [asce] "a" (asce.val), [local] "i" (local)
+-			: "cc");
++			: "cc", "memory");
+ 	}
+ }
+ 
+@@ -991,4 +993,30 @@ static inline bool crste_is_ucas(union crste crste)
+ 	return is_pmd(crste) && crste.h.i && crste.h.fc0.tl == 1 && crste.h.fc == 0;
+ }
+ 
++static inline void dat_set_storage_key_from_pgste(union pte pte, union pgste pgste)
++{
++	union skey nkey = { .acc = pgste.acc, .fp = pgste.fp };
++
++	page_set_storage_key(pte_origin(pte), nkey.skey, 0);
++}
++
++static inline void dat_move_storage_key(union pte old, union pte new)
++{
++	page_set_storage_key(pte_origin(new), page_get_storage_key(pte_origin(old)), 1);
++}
++
++static inline union pgste dat_save_storage_key_into_pgste(union pte pte, union pgste pgste)
++{
++	union skey skey;
++
++	skey.skey = page_get_storage_key(pte_origin(pte));
++
++	pgste.acc = skey.acc;
++	pgste.fp = skey.fp;
++	pgste.gr |= skey.r;
++	pgste.gc |= skey.c;
++
++	return pgste;
++}
++
+ #endif /* ARCH_KVM_GMAP_DAT_H */
+diff --git a/arch/s390/kvm/gmap/gmap.c b/arch/s390/kvm/gmap/gmap.c
+index ee56a4397c78a415f77fb240a3c08e2c0debdc32..a16376cf5073403a0c60fb9f204847f9f1039596 100644
+--- a/arch/s390/kvm/gmap/gmap.c
++++ b/arch/s390/kvm/gmap/gmap.c
+@@ -385,6 +385,7 @@ static long _gmap_unmap_pte(union pte *ptep, gfn_t gfn, gfn_t next, struct dat_w
+ 	struct folio *folio = NULL;
+ 	unsigned long vmaddr;
+ 	union pgste pgste;
++	union pte newpte;
+ 
+ 	pgste = pgste_get_lock(ptep);
+ 	if (ptep->s.pr && pgste.usage == PGSTE_GPS_USAGE_UNUSED) {
+@@ -393,7 +394,9 @@ static long _gmap_unmap_pte(union pte *ptep, gfn_t gfn, gfn_t next, struct dat_w
+ 	}
+ 	if (ptep->s.pr && test_bit(GMAP_FLAG_EXPORT_ON_UNMAP, &priv->gmap->flags))
+ 		folio = pfn_folio(ptep->h.pfra);
+-	pgste = gmap_ptep_xchg(priv->gmap, ptep, _PTE_EMPTY, pgste, gfn);
++	newpte = _PTE_EMPTY;
++	newpte.s.sd = ptep->s.sd;
++	pgste = gmap_ptep_xchg(priv->gmap, ptep, newpte, pgste, gfn);
+ 	pgste_set_unlock(ptep, pgste);
+ 	if (folio)
+ 		uv_convert_from_secure_folio(folio);
+@@ -404,8 +407,8 @@ static long _gmap_unmap_pte(union pte *ptep, gfn_t gfn, gfn_t next, struct dat_w
+ static long _gmap_unmap_crste(union crste *crstep, gfn_t gfn, gfn_t next, struct dat_walk *walk)
+ {
+ 	struct gmap_unmap_priv *priv = walk->priv;
++	union crste newcrste, old = *crstep;
+ 	struct folio *folio = NULL;
+-	union crste old = *crstep;
+ 	bool ok;
+ 
+ 	if (!old.h.fc)
+@@ -413,6 +416,9 @@ static long _gmap_unmap_crste(union crste *crstep, gfn_t gfn, gfn_t next, struct
+ 
+ 	if (old.s.fc1.pr && test_bit(GMAP_FLAG_EXPORT_ON_UNMAP, &priv->gmap->flags))
+ 		folio = phys_to_folio(crste_origin_large(old));
++
++	newcrste = _CRSTE_EMPTY(old.h.tt);
++	newcrste.s.fc1.sd = old.s.fc1.sd;
+ 	/*
+ 	 * No races should happen because kvm->mmu_lock is held in write mode,
+ 	 * but the unmap operation could have triggered an unshadow, which
+@@ -421,11 +427,11 @@ static long _gmap_unmap_crste(union crste *crstep, gfn_t gfn, gfn_t next, struct
+ 	 * had the vsie_notif bit set. A second failure is not allowed, for
+ 	 * the reasons above.
+ 	 */
+-	ok = gmap_crstep_xchg_atomic(priv->gmap, crstep, old, _CRSTE_EMPTY(old.h.tt), gfn);
++	ok = gmap_crstep_xchg_atomic(priv->gmap, crstep, old, newcrste, gfn);
+ 	if (!ok) {
+ 		KVM_BUG_ON(!old.s.fc1.vsie_notif, priv->gmap->kvm);
+ 		old.s.fc1.vsie_notif = 0;
+-		ok = gmap_crstep_xchg_atomic(priv->gmap, crstep, old, _CRSTE_EMPTY(old.h.tt), gfn);
++		ok = gmap_crstep_xchg_atomic(priv->gmap, crstep, old, newcrste, gfn);
+ 		KVM_BUG_ON(!ok, priv->gmap->kvm);
+ 	}
+ 	if (folio)
+@@ -434,17 +440,8 @@ static long _gmap_unmap_crste(union crste *crstep, gfn_t gfn, gfn_t next, struct
+ 	return 0;
+ }
+ 
+-/**
+- * gmap_unmap_gfn_range() - Unmap a range of guest addresses.
+- * @gmap: The gmap to act on.
+- * @slot: The memslot in which the range is located.
+- * @start: The first gfn to unmap.
+- * @end: The gfn after the last one to unmap.
+- *
+- * Context: Called with the kvm mmu write lock held.
+- * Return: false
+- */
+-bool gmap_unmap_gfn_range(struct gmap *gmap, struct kvm_memory_slot *slot, gfn_t start, gfn_t end)
++static bool gmap_unmap_gfn_range_slow(struct gmap *gmap, struct kvm_memory_slot *slot,
++				      gfn_t start, gfn_t end)
+ {
+ 	const struct dat_walk_ops ops = {
+ 		.pte_entry = _gmap_unmap_pte,
+@@ -462,6 +459,139 @@ bool gmap_unmap_gfn_range(struct gmap *gmap, struct kvm_memory_slot *slot, gfn_t
+ 	return false;
+ }
+ 
++static long _gmap_unmap_pud_fast(union crste *crstep, gfn_t gfn, gfn_t next, struct dat_walk *w)
++{
++	union crste newcrste, old = *crstep;
++
++	/* We only care about large puds */
++	if (!old.h.fc)
++		return 0;
++	/*
++	 * The caller did not unmap prefixes outside the original range, which
++	 * does not necessarily cover the whole pud.
++	 * Since all prefixes are below 2G, the first pud covers them all;
++	 * make sure all prefixes are unmapped whenever the first pud is being
++	 * unmapped.
++	 */
++	if (!gfn)
++		gmap_unmap_prefix(w->priv, 0, next);
++	if (old.s.fc1.vsie_notif)
++		gmap_handle_vsie_unshadow_event(w->priv, gfn);
++
++	if (machine_has_tlb_guest())
++		idte_crste(crstep, gfn, IDTE_GUEST_ASCE, w->asce, 0);
++	else
++		idte_crste(crstep, gfn, 0, w->asce, 0);
++
++	newcrste = _CRSTE_EMPTY(old.h.tt);
++	newcrste.s.fc1.sd = old.s.fc1.sd;
++	WRITE_ONCE(*crstep, newcrste);
++
++	return 0;
++}
++
++static long _gmap_unmap_pmd_fast(union crste *crstep, gfn_t gfn, gfn_t next, struct dat_walk *w)
++{
++	union crste newcrste, old = *crstep;
++	struct page_table *pt;
++	gfn_t first, last;
++	unsigned int i;
++
++	if (old.h.fc) {
++		if (old.s.fc1.vsie_notif)
++			gmap_handle_vsie_unshadow_event(w->priv, gfn);
++
++		if (machine_has_tlb_guest())
++			idte_crste(crstep, gfn, IDTE_GUEST_ASCE, w->asce, 0);
++		else
++			idte_crste(crstep, gfn, 0, w->asce, 0);
++
++		newcrste = _CRSTE_EMPTY(old.h.tt);
++		newcrste.s.fc1.sd = old.s.fc1.sd;
++		WRITE_ONCE(*crstep, newcrste);
++
++		return 0;
++	}
++
++	if (old.h.i)
++		return 0;
++
++	pt = dereference_pmd(old.pmd);
++	first = max(gfn, w->start) & (PTRS_PER_PTE - 1);
++	last = (min(next, w->end) - 1) & (PTRS_PER_PTE - 1);
++
++	for (i = first; i <= last; i++)
++		if (pte_needs_unshadow(pt->ptes[i], _PTE_EMPTY, pt->pgstes[i]))
++			gmap_handle_vsie_unshadow_event(w->priv, gfn + i);
++
++	/* Detach the page table */
++	if (machine_has_tlb_guest())
++		idte_crste(crstep, gfn, IDTE_GUEST_ASCE, w->asce, 0);
++	else
++		idte_crste(crstep, gfn, 0, w->asce, 0);
++
++	for (i = first; i <= last; i++) {
++		union pte newpte;
++
++		if (pte_hole(pt->ptes[i]))
++			continue;
++		if (!pt->ptes[i].h.i && uses_skeys(w->priv))
++			pt->pgstes[i] = dat_save_storage_key_into_pgste(pt->ptes[i], pt->pgstes[i]);
++		newpte = _PTE_EMPTY;
++		newpte.s.sd = pt->ptes[i].s.sd;
++		pt->ptes[i] = newpte;
++		pt->pgstes[i].vsie_notif = 0;
++		pt->pgstes[i].vsie_gmem = 0;
++		pt->pgstes[i].zero = 0;
++		pt->pgstes[i].prefix_notif = 0;
++	}
++
++	barrier();
++	/* Reattach the modified page table */
++	WRITE_ONCE(*crstep, old);
++
++	return 0;
++}
++
++static bool gmap_unmap_gfn_range_fast(struct gmap *gmap, gfn_t start, gfn_t end)
++{
++	const struct dat_walk_ops ops = {
++		.pud_entry = _gmap_unmap_pud_fast,
++		.pmd_entry = _gmap_unmap_pmd_fast,
++	};
++	gfn_t aligned_start = ALIGN_DOWN(start, _PAGE_ENTRIES);
++	gfn_t aligned_end = ALIGN(end, _PAGE_ENTRIES);
++	bool failed;
++
++	lockdep_assert_held_write(&gmap->kvm->mmu_lock);
++
++	/* Prefixes are below 2G; if the start is above 2G, nothing to do */
++	if (aligned_start < _PAGES_PER_REGION3)
++		gmap_unmap_prefix(gmap, aligned_start, aligned_end);
++
++	failed = _dat_walk_gfn_range(start, end, gmap->asce, &ops, DAT_WALK_IGN_HOLES, gmap);
++	KVM_BUG_ON(failed, gmap->kvm);
++	return false;
++}
++
++/**
++ * gmap_unmap_gfn_range() - Unmap a range of guest addresses.
++ * @gmap: The gmap to act on.
++ * @slot: The memslot in which the range is located.
++ * @start: The first gfn to unmap.
++ * @end: The gfn after the last one to unmap.
++ *
++ * Context: Called with the kvm mmu write lock held.
++ * Return: false
++ */
++bool gmap_unmap_gfn_range(struct gmap *gmap, struct kvm_memory_slot *slot, gfn_t start, gfn_t end)
++{
++	if ((end - start <= _PAGES_PER_SEGMENT) ||
++	    test_bit(GMAP_FLAG_EXPORT_ON_UNMAP, &gmap->flags) || is_ucontrol(gmap))
++		return gmap_unmap_gfn_range_slow(gmap, slot, start, end);
++	return gmap_unmap_gfn_range_fast(gmap, start, end);
++}
++
+ static union pgste __pte_test_and_clear_softdirty(union pte *ptep, union pgste pgste, gfn_t gfn,
+ 						  struct gmap *gmap)
+ {
+@@ -1002,6 +1132,7 @@ static long _gmap_split_crste(union crste *crstep, gfn_t gfn, gfn_t next, struct
+ 			gmap_unmap_prefix(gmap, gfn, next);
+ 		if (crste.s.fc1.vsie_notif)
+ 			gmap_handle_vsie_unshadow_event(gmap, gfn);
++		newcrste.s.fc1.sd = crste.s.fc1.sd;
+ 		if (dat_crstep_xchg_atomic(crstep, crste, newcrste, gfn, walk->asce))
+ 			break;
+ 		crste = READ_ONCE(*crstep);
+@@ -1177,6 +1308,7 @@ int gmap_protect_rmap(struct kvm_s390_mmu_cache *mc, struct gmap *sg, gfn_t p_gf
+ 		return -EAGAIN;
+ 	pte = ptep->s.pr ? *ptep : _pte(pfn, wr, false, false);
+ 	pte.h.p = 1;
++	pte.s.sd |= ptep->s.sd;
+ 	pgste = _gmap_ptep_xchg(sg->parent, ptep, pte, pgste, p_gfn, false);
+ 	pgste.vsie_notif = 1;
+ 	pgste_set_unlock(ptep, pgste);
+diff --git a/block/fops.c b/block/fops.c
+index f404ab1bd4d162a916583a6f20845febd7efc4f1..fc404ab44b7e632ba0d305aec2e8d5525c29425f 100644
+--- a/block/fops.c
++++ b/block/fops.c
+@@ -599,12 +599,8 @@ const struct address_space_operations def_blk_aops = {
+ static loff_t blkdev_llseek(struct file *file, loff_t offset, int whence)
+ {
+ 	struct inode *bd_inode = bdev_file_inode(file);
+-	loff_t retval;
+ 
+-	inode_lock(bd_inode);
+-	retval = fixed_size_llseek(file, offset, whence, i_size_read(bd_inode));
+-	inode_unlock(bd_inode);
+-	return retval;
++	return fixed_size_llseek(file, offset, whence, i_size_read(bd_inode));
+ }
+ 
+ static int blkdev_fsync(struct file *filp, loff_t start, loff_t end,
+diff --git a/drivers/acpi/video_detect.c b/drivers/acpi/video_detect.c
+index e3b69f876d24747179f332f12e8dd0a881a7a1e0..3037fd18d420643dd34ffba7428a880e5da0317a 100644
+--- a/drivers/acpi/video_detect.c
++++ b/drivers/acpi/video_detect.c
+@@ -929,6 +929,14 @@ static const struct dmi_system_id video_detect_dmi_table[] = {
+ 		DMI_MATCH(DMI_PRODUCT_NAME, "Nitro AN515-46"),
+ 		},
+ 	},
++	{
++	 .callback = video_detect_force_native,
++	 /* Acer Nitro AN515-58 */
++	 .matches = {
++		DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
++		DMI_MATCH(DMI_PRODUCT_NAME, "Nitro AN515-58"),
++		},
++	},
+ 
+ 	/*
+ 	 * x86 android tablets which directly control the backlight through
+diff --git a/drivers/bluetooth/btusb_main.c b/drivers/bluetooth/btusb_main.c
+index 2cc28d4af2dbc338f37787cb03fd79148344e557..e1b69e35171a4747e2a775621cc6dcfb71ced1cf 100644
+--- a/drivers/bluetooth/btusb_main.c
++++ b/drivers/bluetooth/btusb_main.c
+@@ -68,6 +68,7 @@ static struct usb_driver btusb_driver;
+ #define BTUSB_INTEL_NO_WBS_SUPPORT	BIT(26)
+ #define BTUSB_ACTIONS_SEMI		BIT(27)
+ #define BTUSB_BARROT			BIT(28)
++#define BTUSB_BROKEN_HCI_TU_SIZE	BIT(29)
+ 
+ static const struct usb_device_id btusb_table[] = {
+ 	/*
+@@ -512,9 +513,12 @@ static const struct usb_device_id quirks_table[] = {
+ 						     BTUSB_INTEL_BROKEN_SHUTDOWN_LED },
+ 	{ USB_DEVICE(0x8087, 0x0a2a), .driver_info = BTUSB_INTEL_COMBINED |
+ 						     BTUSB_INTEL_NO_WBS_SUPPORT |
++						     BTUSB_BROKEN_HCI_TU_SIZE |
+ 						     BTUSB_INTEL_BROKEN_SHUTDOWN_LED },
+-	{ USB_DEVICE(0x8087, 0x0a2b), .driver_info = BTUSB_INTEL_COMBINED },
++	{ USB_DEVICE(0x8087, 0x0a2b), .driver_info = BTUSB_INTEL_COMBINED |
++						     BTUSB_BROKEN_HCI_TU_SIZE },
+ 	{ USB_DEVICE(0x8087, 0x0aa7), .driver_info = BTUSB_INTEL_COMBINED |
++						     BTUSB_BROKEN_HCI_TU_SIZE |
+ 						     BTUSB_INTEL_BROKEN_SHUTDOWN_LED },
+ 	{ USB_DEVICE(0x8087, 0x0aaa), .driver_info = BTUSB_INTEL_COMBINED },
+ 
+@@ -4492,6 +4496,9 @@ static int btusb_probe(struct usb_interface *intf,
+ 	if (id->driver_info & BTUSB_INVALID_LE_STATES)
+ 		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_LE_STATES);
+ 
++	if (id->driver_info & BTUSB_BROKEN_HCI_TU_SIZE)
++		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_HCI_TRANSPORT_UNIT_SIZE);
++
+ 	if (id->driver_info & BTUSB_DIGIANSWER) {
+ 		data->cmdreq_type = USB_TYPE_VENDOR;
+ 		hci_set_quirk(hdev, HCI_QUIRK_RESET_ON_CLOSE);
+diff --git a/drivers/bluetooth/hci_serdev.c b/drivers/bluetooth/hci_serdev.c
+index 9f038ab65a73df72b5d89c8cb4e2a60b8bc27086..e1fdcc4f26db053f06924e1ff3ae869878e92738 100644
+--- a/drivers/bluetooth/hci_serdev.c
++++ b/drivers/bluetooth/hci_serdev.c
+@@ -124,6 +124,9 @@ static void __hci_uart_flush(struct hci_dev *hdev, bool resume_tx)
+ 
+ static int hci_uart_flush(struct hci_dev *hdev)
+ {
++	if (hci_dev_test_flag(hdev, HCI_UNREGISTER))
++		return 0;
++
+ 	__hci_uart_flush(hdev, true);
+ 
+ 	return 0;
+@@ -162,6 +165,9 @@ static int hci_uart_close(struct hci_dev *hdev)
+ 
+ 	BT_DBG("hdev %p", hdev);
+ 
++	if (hci_dev_test_flag(hdev, HCI_UNREGISTER))
++		return 0;
++
+ 	if (!test_bit(HCI_UART_PROTO_READY, &hu->flags))
+ 		return 0;
+ 
+@@ -312,17 +318,20 @@ static size_t hci_uart_receive_buf(struct serdev_device *serdev,
+ 		return 0;
+ 	}
+ 
+-	if (!test_bit(HCI_UART_PROTO_READY, &hu->flags))
++	percpu_down_read(&hu->proto_lock);
++
++	if (!test_bit(HCI_UART_PROTO_READY, &hu->flags)) {
++		percpu_up_read(&hu->proto_lock);
+ 		return 0;
++	}
+ 
+-	/* It does not need a lock here as it is already protected by a mutex in
+-	 * tty caller
+-	 */
+ 	hu->proto->recv(hu, data, count);
+ 
+ 	if (hu->hdev)
+ 		hu->hdev->stat.byte_rx += count;
+ 
++	percpu_up_read(&hu->proto_lock);
++
+ 	return count;
+ }
+ 
+@@ -431,6 +440,10 @@ void hci_uart_unregister_device(struct hci_uart *hu)
+ 	/* Wait for init_ready to finish to prevent registration races */
+ 	cancel_work_sync(&hu->init_ready);
+ 
++	/* Drain HCI setup before clearing protocol readiness. */
++	if (test_bit(HCI_UART_REGISTERED, &hu->flags))
++		hci_unregister_dev(hdev);
++
+ 	proto_ready = test_bit(HCI_UART_PROTO_READY, &hu->flags);
+ 	if (proto_ready) {
+ 		/* Clear HCI_UART_PROTO_READY under the write lock so a
+@@ -452,16 +465,16 @@ void hci_uart_unregister_device(struct hci_uart *hu)
+ 	cancel_work_sync(&hu->write_work);
+ 
+ 	/* Free any partially transmitted frame left over by write_work now
+-	 * that the transmit path is fully quiesced. hci_uart_close() would
+-	 * skip hci_uart_flush() because HCI_UART_PROTO_READY is cleared.
++	 * that the transmit path is fully quiesced. The HCI close and flush
++	 * callbacks leave transport teardown to us during unregister.
+ 	 */
+ 	if (hu->tx_skb) {
+ 		kfree_skb(hu->tx_skb);
+ 		hu->tx_skb = NULL;
+ 	}
+ 
+-	if (test_bit(HCI_UART_REGISTERED, &hu->flags))
+-		hci_unregister_dev(hdev);
++	if (proto_ready)
++		serdev_device_write_flush(hu->serdev);
+ 
+ 	/* Close the protocol before freeing hdev (intrinsically purges queues).
+ 	 * Some protocol close handlers (e.g. qca_close) may still access the
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
+index e50c1bc0cad1c7d39f55a202aeef2428c380995a..53071f15d90ae4ce9e1cf933210b91ffe3d36b02 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
+@@ -3980,12 +3980,6 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
+ 			amdgpu_dm_connector->min_vfreq;
+ 	}
+ 
+-	/* HDMI/PCON without an EDID FreeSync VCP code is not FreeSync-capable. */
+-	if ((sink->sink_signal == SIGNAL_TYPE_HDMI_TYPE_A ||
+-	     as_type == FREESYNC_TYPE_PCON_IN_WHITELIST) &&
+-	    !sink->edid_caps.freesync_vcp_code)
+-		freesync_capable = false;
+-
+ 	/* Handle MCCS */
+ 	if (do_mccs) {
+ 		dm_helpers_read_mccs_caps(adev->dm.dc->ctx, amdgpu_dm_connector->dc_link, sink);
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c
+index d5c511e2a30b3c3593bd2f2f75cfe12f8a1c14d4..1f01fbae264f5adf8f898ea10e44935e727463e5 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c
+@@ -109,6 +109,30 @@ void amdgpu_dm_reset_freesync_config_for_crtc(
+ }
+ EXPORT_IF_KUNIT(amdgpu_dm_reset_freesync_config_for_crtc);
+ 
++/* FreeSync module gates ACTIVE_VARIABLE on this minimum refresh span (Hz). */
++#define AMDGPU_DM_VRR_MIN_REFRESH_RANGE 10
++
++static bool amdgpu_dm_is_vrr_timing_valid(const struct dc_stream_state *stream,
++					  int min_vfreq, int max_vfreq)
++{
++	u64 nominal_vfreq_uhz, usable_max_vfreq_uhz;
++
++	/* Without complete timing/range data, leave the existing decision. */
++	if (!stream || !stream->timing.pix_clk_100hz ||
++	    !stream->timing.h_total || !stream->timing.v_total ||
++	    min_vfreq <= 0 || max_vfreq <= 0)
++		return true;
++
++	/* Match the FreeSync module's nominal-rate calculation. */
++	nominal_vfreq_uhz = mod_freesync_calc_nominal_field_rate(stream);
++	usable_max_vfreq_uhz = min_t(u64, (u64)max_vfreq * 1000000,
++				     nominal_vfreq_uhz);
++
++	return usable_max_vfreq_uhz >=
++	       (u64)min_vfreq * 1000000 +
++	       (u64)AMDGPU_DM_VRR_MIN_REFRESH_RANGE * 1000000;
++}
++
+ void amdgpu_dm_get_freesync_config_for_crtc(
+ 	struct dm_crtc_state *new_crtc_state,
+ 	struct dm_connector_state *new_con_state)
+@@ -118,15 +142,30 @@ void amdgpu_dm_get_freesync_config_for_crtc(
+ 	struct drm_display_mode *mode = &new_crtc_state->base.mode;
+ 	int vrefresh = drm_mode_vrefresh(mode);
+ 	bool fs_vid_mode = false;
++	bool vrr_timing_valid;
+ 
+ 	if (new_con_state->base.connector->connector_type == DRM_MODE_CONNECTOR_WRITEBACK)
+ 		return;
+ 
+ 	aconnector = to_amdgpu_dm_connector(new_con_state->base.connector);
+ 
++	vrr_timing_valid = amdgpu_dm_is_vrr_timing_valid(new_crtc_state->stream,
++							 aconnector->min_vfreq,
++							 aconnector->max_vfreq);
++	if (!vrr_timing_valid)
++		drm_dbg_kms(new_con_state->base.connector->dev,
++			    "VRR invalid %s %s %dx%d@%d %d-%d clk=%u h=%u v=%u\n",
++			    new_con_state->base.connector->name, mode->name,
++			    mode->hdisplay, mode->vdisplay, vrefresh,
++			    aconnector->min_vfreq, aconnector->max_vfreq,
++			    new_crtc_state->stream->timing.pix_clk_100hz,
++			    new_crtc_state->stream->timing.h_total,
++			    new_crtc_state->stream->timing.v_total);
++
+ 	new_crtc_state->vrr_supported = new_con_state->freesync_capable &&
+ 					vrefresh >= aconnector->min_vfreq &&
+-					vrefresh <= aconnector->max_vfreq;
++					vrefresh <= aconnector->max_vfreq &&
++					vrr_timing_valid;
+ 
+ 	/*
+ 	 * DC reads allow_freesync while validating the new state, for example
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/tests/amdgpu_dm_freesync_test.c b/drivers/gpu/drm/amd/display/amdgpu_dm/tests/amdgpu_dm_freesync_test.c
+index 0ae636dcbbe4e42e301d1046a0e73884c503f6af..f0329bb5c3a0503a8790f048e1536a2a8d765cc7 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/tests/amdgpu_dm_freesync_test.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/tests/amdgpu_dm_freesync_test.c
+@@ -322,6 +322,48 @@ static void dm_test_freesync_config_out_of_range(struct kunit *test)
+ 			(int)VRR_STATE_UNSUPPORTED);
+ }
+ 
++/**
++ * dm_test_freesync_config_invalid_timing - Reject an invalid VRR timing
++ * @test: The KUnit test context
++ */
++static void dm_test_freesync_config_invalid_timing(struct kunit *test)
++{
++	struct dm_test_freesync_ctx *ctx = dm_test_freesync_ctx_alloc(test);
++
++	ctx->conn_state->freesync_capable = true;
++	ctx->aconnector->min_vfreq = 45;
++	ctx->aconnector->max_vfreq = 60;
++	ctx->stream->timing.pix_clk_100hz = 270000;
++	ctx->stream->timing.h_total = 864;
++	ctx->stream->timing.v_total = 625;
++	ctx->crtc_state->base.mode.clock = 27000;
++	ctx->crtc_state->base.mode.hdisplay = 720;
++	ctx->crtc_state->base.mode.vdisplay = 576;
++	ctx->crtc_state->base.mode.htotal = 864;
++	ctx->crtc_state->base.mode.vtotal = 625;
++
++	amdgpu_dm_get_freesync_config_for_crtc(ctx->crtc_state, ctx->conn_state);
++
++	KUNIT_EXPECT_FALSE(test, ctx->crtc_state->vrr_supported);
++	KUNIT_EXPECT_EQ(test, (int)ctx->crtc_state->freesync_config.state,
++			(int)VRR_STATE_UNSUPPORTED);
++
++	ctx->stream->timing.pix_clk_100hz = 5940000;
++	ctx->stream->timing.h_total = 4400;
++	ctx->stream->timing.v_total = 2250;
++	ctx->crtc_state->base.mode.clock = 594000;
++	ctx->crtc_state->base.mode.hdisplay = 3840;
++	ctx->crtc_state->base.mode.vdisplay = 2160;
++	ctx->crtc_state->base.mode.htotal = 4400;
++	ctx->crtc_state->base.mode.vtotal = 2250;
++
++	amdgpu_dm_get_freesync_config_for_crtc(ctx->crtc_state, ctx->conn_state);
++
++	KUNIT_EXPECT_TRUE(test, ctx->crtc_state->vrr_supported);
++	KUNIT_EXPECT_EQ(test, (int)ctx->crtc_state->freesync_config.state,
++			(int)VRR_STATE_INACTIVE);
++}
++
+ /**
+  * dm_test_freesync_config_active_variable - Test vrr_enabled yields ACTIVE_VARIABLE
+  * @test: The KUnit test context
+@@ -332,7 +374,7 @@ static void dm_test_freesync_config_active_variable(struct kunit *test)
+ 
+ 	ctx->conn_state->freesync_capable = true;
+ 	ctx->aconnector->min_vfreq = 48;
+-	ctx->aconnector->max_vfreq = 120;
++	ctx->aconnector->max_vfreq = 60;
+ 	ctx->crtc_state->base.vrr_enabled = true;
+ 
+ 	amdgpu_dm_get_freesync_config_for_crtc(ctx->crtc_state, ctx->conn_state);
+@@ -344,7 +386,7 @@ static void dm_test_freesync_config_active_variable(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, ctx->crtc_state->freesync_config.min_refresh_in_uhz,
+ 			48000000U);
+ 	KUNIT_EXPECT_EQ(test, ctx->crtc_state->freesync_config.max_refresh_in_uhz,
+-			120000000U);
++			60000000U);
+ 	KUNIT_EXPECT_TRUE(test, ctx->crtc_state->freesync_config.vsif_supported);
+ 	KUNIT_EXPECT_TRUE(test, ctx->crtc_state->freesync_config.btr);
+ }
+@@ -359,7 +401,7 @@ static void dm_test_freesync_config_inactive(struct kunit *test)
+ 
+ 	ctx->conn_state->freesync_capable = true;
+ 	ctx->aconnector->min_vfreq = 48;
+-	ctx->aconnector->max_vfreq = 120;
++	ctx->aconnector->max_vfreq = 60;
+ 	ctx->crtc_state->base.vrr_enabled = false;
+ 
+ 	amdgpu_dm_get_freesync_config_for_crtc(ctx->crtc_state, ctx->conn_state);
+@@ -379,7 +421,7 @@ static void dm_test_freesync_config_active_fixed(struct kunit *test)
+ 
+ 	ctx->conn_state->freesync_capable = true;
+ 	ctx->aconnector->min_vfreq = 48;
+-	ctx->aconnector->max_vfreq = 120;
++	ctx->aconnector->max_vfreq = 60;
+ 	/* Pre-set fixed state selects the freesync-video (fixed) path */
+ 	ctx->crtc_state->freesync_config.state = VRR_STATE_ACTIVE_FIXED;
+ 	ctx->crtc_state->freesync_config.fixed_refresh_in_uhz = 60000000;
+@@ -433,6 +475,7 @@ static struct kunit_case amdgpu_dm_freesync_tests[] = {
+ 	KUNIT_CASE(dm_test_freesync_config_writeback),
+ 	KUNIT_CASE(dm_test_freesync_config_not_capable),
+ 	KUNIT_CASE(dm_test_freesync_config_out_of_range),
++	KUNIT_CASE(dm_test_freesync_config_invalid_timing),
+ 	KUNIT_CASE(dm_test_freesync_config_active_variable),
+ 	KUNIT_CASE(dm_test_freesync_config_inactive),
+ 	KUNIT_CASE(dm_test_freesync_config_active_fixed),
+diff --git a/drivers/net/wireless/realtek/rtw88/usb.c b/drivers/net/wireless/realtek/rtw88/usb.c
+index 5c766701e632f263918a8855c7b73957ebab3b1d..a6bbe9a87eef39e93b83f9ed8cf6e0c187f04c72 100644
+--- a/drivers/net/wireless/realtek/rtw88/usb.c
++++ b/drivers/net/wireless/realtek/rtw88/usb.c
+@@ -708,6 +708,13 @@ static void rtw_usb_rx_handler(struct work_struct *work)
+ 				goto skip_packet;
+ 			}
+ 
++			if (unlikely(rx_desc + skb_len > rx_skb->data + rx_skb->len)) {
++				rtw_dbg(rtwdev, RTW_DBG_USB,
++					"oversized RX packet: %u, %td bytes left\n",
++					skb_len, rx_skb->data + rx_skb->len - rx_desc);
++				break;
++			}
++
+ 			skb = alloc_skb(skb_len, GFP_ATOMIC);
+ 			if (!skb) {
+ 				rtw_dbg(rtwdev, RTW_DBG_USB,
+diff --git a/drivers/platform/x86/amd/pmf/metrics.c b/drivers/platform/x86/amd/pmf/metrics.c
+index 5c0e368ec8df4e0cce1af1a4a9769dd89de4f29d..6bad7a409dddfcdab6dcb97621561c30935f2d75 100644
+--- a/drivers/platform/x86/amd/pmf/metrics.c
++++ b/drivers/platform/x86/amd/pmf/metrics.c
+@@ -261,7 +261,7 @@ static int amd_pmf_get_smu_metrics(struct amd_pmf_dev *dev, struct amd_pmf_npu_m
+ 	switch (dev->cpu_id) {
+ 	case PCI_DEVICE_ID_AMD_1AH_M20H_ROOT:
+ 	case PCI_DEVICE_ID_AMD_1AH_M60H_ROOT:
+-		ret = amd_pmf_set_dram_addr(dev, true);
++		ret = amd_pmf_set_dram_addr(dev, !dev->buf);
+ 		if (ret)
+ 			return ret;
+ 
+diff --git a/fs/qnx6/super_mmi.c b/fs/qnx6/super_mmi.c
+index b8afb6f388b2909c4ac3c9447986dc23d8fe6d48..bb4243872df572d508ce0dba4a4dcd202ea3d5c9 100644
+--- a/fs/qnx6/super_mmi.c
++++ b/fs/qnx6/super_mmi.c
+@@ -51,10 +51,9 @@ struct qnx6_super_block *qnx6_mmi_fill_super(struct super_block *s, int silent)
+ 	sb1 = (struct qnx6_mmi_super_block *)bh1->b_data;
+ 	sbi = QNX6_SB(s);
+ 	if (fs32_to_cpu(sbi, sb1->sb_magic) != QNX6_SUPER_MAGIC) {
+-		if (!silent) {
++		if (!silent)
+ 			pr_err("wrong signature (magic) in superblock #1.\n");
+-			goto out;
+-		}
++		goto out;
+ 	}
+ 
+ 	/* checksum check - start at byte 8 and end at byte 512 */
+@@ -64,12 +63,9 @@ struct qnx6_super_block *qnx6_mmi_fill_super(struct super_block *s, int silent)
+ 		goto out;
+ 	}
+ 
+-	/* calculate second superblock blocknumber */
+-	offset = fs32_to_cpu(sbi, sb1->sb_num_blocks) + QNX6_SUPERBLOCK_AREA /
+-					fs32_to_cpu(sbi, sb1->sb_blocksize);
+-
+ 	/* set new blocksize */
+-	if (!sb_set_blocksize(s, fs32_to_cpu(sbi, sb1->sb_blocksize))) {
++	if (fs32_to_cpu(sbi, sb1->sb_blocksize) > QNX6_SUPERBLOCK_AREA ||
++	    !sb_set_blocksize(s, fs32_to_cpu(sbi, sb1->sb_blocksize))) {
+ 		pr_err("unable to set blocksize\n");
+ 		goto out;
+ 	}
+@@ -80,6 +76,10 @@ struct qnx6_super_block *qnx6_mmi_fill_super(struct super_block *s, int silent)
+ 		goto out;
+ 	sb1 = (struct qnx6_mmi_super_block *)bh1->b_data;
+ 
++	/* calculate second superblock blocknumber */
++	offset = (u64)fs32_to_cpu(sbi, sb1->sb_num_blocks) +
++		(QNX6_SUPERBLOCK_AREA >> s->s_blocksize_bits);
++
+ 	/* read second superblock */
+ 	bh2 = sb_bread(s, offset);
+ 	if (!bh2) {
+diff --git a/include/linux/io_uring_types.h b/include/linux/io_uring_types.h
+index 61d4a9e3549ea78ef2c8412422da17c991aa8fb3..06c5b27d15945cf0bb570e4b72b1d1b95ececedf 100644
+--- a/include/linux/io_uring_types.h
++++ b/include/linux/io_uring_types.h
+@@ -472,6 +472,7 @@ struct io_ring_ctx {
+ 	struct list_head	cq_overflow_list;
+ 
+ 	struct hlist_head	waitid_list;
++	struct list_head	waitid_pids;
+ 
+ #ifdef CONFIG_FUTEX
+ 	struct hlist_head	futex_list;
+diff --git a/include/net/bluetooth/hci.h b/include/net/bluetooth/hci.h
+index 25b541acef48e8e32760efc78e15f0e69f7a5ab3..25097e7fb37ca15ecc769439cc7c5fd38d696926 100644
+--- a/include/net/bluetooth/hci.h
++++ b/include/net/bluetooth/hci.h
+@@ -271,6 +271,18 @@ enum {
+ 	 */
+ 	HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN,
+ 
++	/*
++	 * For HCI_Enhanced_Setup_Synchronous_Connection, its
++	 * [Input|Output]_Transport_Unit_Size shall be set to 0 for HCI data
++	 * path as required by Core spec. But some controllers reject 0 with
++	 * "Invalid HCI Command Parameters". When this quirk is set,
++	 * hci_enhanced_setup_sync() does not set them to 0.
++	 *
++	 * This quirk can be set before hci_register_dev is called or
++	 * during the hdev->setup vendor callback.
++	 */
++	HCI_QUIRK_BROKEN_HCI_TRANSPORT_UNIT_SIZE,
++
+ 	/*
+ 	 * When this quirk is set, the HCI_OP_LE_SET_EXT_SCAN_ENABLE command is
+ 	 * disabled. This is required for some Broadcom controllers which
+diff --git a/io_uring/fdinfo.c b/io_uring/fdinfo.c
+index 30027fd4604556f04c6b6551129c0cf8e7db2032..fd8703d9503c72b8ce87388c66d3674a6e4950db 100644
+--- a/io_uring/fdinfo.c
++++ b/io_uring/fdinfo.c
+@@ -125,7 +125,6 @@ static void __io_uring_show_fdinfo(struct io_ring_ctx *ctx, struct seq_file *m)
+ 					sq_idx);
+ 				break;
+ 			}
+-			sq_head++;
+ 			i++;
+ 			sqe128 = true;
+ 		}
+diff --git a/io_uring/futex.c b/io_uring/futex.c
+index 615eaa9104b1433b0648a5e848e87ae72bdcbafd..10cd09712b5e1a813d10e67dc978fbb458ad3f91 100644
+--- a/io_uring/futex.c
++++ b/io_uring/futex.c
+@@ -47,7 +47,12 @@ void io_futex_cache_free(struct io_ring_ctx *ctx)
+ 
+ static void __io_futex_complete(struct io_tw_req tw_req, io_tw_token_t tw)
+ {
+-	hlist_del_init(&tw_req.req->hash_node);
++	struct io_kiocb *req = tw_req.req;
++
++	/* a cancelled futexv may still complete as woken */
++	if (req->cqe.res < 0)
++		req_set_fail(req);
++	hlist_del_init(&req->hash_node);
+ 	io_req_task_complete(tw_req, tw);
+ }
+ 
+@@ -107,7 +112,6 @@ static bool __io_futex_cancel(struct io_kiocb *req)
+ 	}
+ 
+ 	hlist_del_init(&req->hash_node);
+-	req_set_fail(req);
+ 	io_req_set_res(req, -ECANCELED, 0);
+ 	io_req_task_work_add(req);
+ 	return true;
+diff --git a/io_uring/io-wq.c b/io_uring/io-wq.c
+index d2ef08d65ec89e899568b01859268fd0734ea458..41b858e3db903041f0c26d51a280e46f42f20d16 100644
+--- a/io_uring/io-wq.c
++++ b/io_uring/io-wq.c
+@@ -13,7 +13,6 @@
+ #include <linux/percpu.h>
+ #include <linux/slab.h>
+ #include <linux/rculist_nulls.h>
+-#include <linux/cpu.h>
+ #include <linux/cpuset.h>
+ #include <linux/task_work.h>
+ #include <linux/audit.h>
+@@ -125,8 +124,6 @@ struct io_wq {
+ 	atomic_t worker_refs;
+ 	struct completion worker_done;
+ 
+-	struct hlist_node cpuhp_node;
+-
+ 	struct task_struct *task;
+ 
+ 	struct io_wq_acct acct[IO_WQ_ACCT_NR];
+@@ -138,8 +135,6 @@ struct io_wq {
+ 	cpumask_var_t cpu_mask;
+ };
+ 
+-static enum cpuhp_state io_wq_online;
+-
+ struct io_cb_cancel_data {
+ 	work_cancel_fn *fn;
+ 	void *data;
+@@ -1422,12 +1417,6 @@ struct io_wq *io_wq_create(unsigned bounded, struct io_wq_data *data)
+ 	wq->task = get_task_struct(data->task);
+ 	atomic_set(&wq->worker_refs, 1);
+ 	init_completion(&wq->worker_done);
+-	ret = cpuhp_state_add_instance_nocalls(io_wq_online, &wq->cpuhp_node);
+-	if (ret) {
+-		put_task_struct(wq->task);
+-		goto err;
+-	}
+-
+ 	return wq;
+ err:
+ 	io_wq_put_hash(data->hash);
+@@ -1545,7 +1534,6 @@ static void io_wq_destroy(struct io_wq *wq)
+ 		.cancel_all	= true,
+ 	};
+ 
+-	cpuhp_state_remove_instance_nocalls(io_wq_online, &wq->cpuhp_node);
+ 	io_wq_cancel_pending_work(wq, &match);
+ 	free_cpumask_var(wq->cpu_mask);
+ 	io_wq_put_hash(wq->hash);
+@@ -1560,49 +1548,6 @@ void io_wq_put_and_exit(struct io_wq *wq)
+ 	io_wq_destroy(wq);
+ }
+ 
+-struct online_data {
+-	unsigned int cpu;
+-	bool online;
+-};
+-
+-static bool io_wq_worker_affinity(struct io_worker *worker, void *data)
+-{
+-	struct online_data *od = data;
+-
+-	if (od->online)
+-		cpumask_set_cpu(od->cpu, worker->wq->cpu_mask);
+-	else
+-		cpumask_clear_cpu(od->cpu, worker->wq->cpu_mask);
+-	return false;
+-}
+-
+-static int __io_wq_cpu_online(struct io_wq *wq, unsigned int cpu, bool online)
+-{
+-	struct online_data od = {
+-		.cpu = cpu,
+-		.online = online
+-	};
+-
+-	rcu_read_lock();
+-	io_wq_for_each_worker(wq, io_wq_worker_affinity, &od);
+-	rcu_read_unlock();
+-	return 0;
+-}
+-
+-static int io_wq_cpu_online(unsigned int cpu, struct hlist_node *node)
+-{
+-	struct io_wq *wq = hlist_entry_safe(node, struct io_wq, cpuhp_node);
+-
+-	return __io_wq_cpu_online(wq, cpu, true);
+-}
+-
+-static int io_wq_cpu_offline(unsigned int cpu, struct hlist_node *node)
+-{
+-	struct io_wq *wq = hlist_entry_safe(node, struct io_wq, cpuhp_node);
+-
+-	return __io_wq_cpu_online(wq, cpu, false);
+-}
+-
+ int io_wq_cpu_affinity(struct io_uring_task *tctx, cpumask_var_t mask)
+ {
+ 	cpumask_var_t allowed_mask;
+@@ -1669,16 +1614,3 @@ int io_wq_max_workers(struct io_wq *wq, int *new_count)
+ 
+ 	return 0;
+ }
+-
+-static __init int io_wq_init(void)
+-{
+-	int ret;
+-
+-	ret = cpuhp_setup_state_multi(CPUHP_AP_ONLINE_DYN, "io-wq/online",
+-					io_wq_cpu_online, io_wq_cpu_offline);
+-	if (ret < 0)
+-		return ret;
+-	io_wq_online = ret;
+-	return 0;
+-}
+-subsys_initcall(io_wq_init);
+diff --git a/io_uring/io_uring.c b/io_uring/io_uring.c
+index 5c9bcacb2f2c0c12029e12ef48d2d9b7bb77968e..3cde25ac500cadb0cb4ebc0d3770085b81d7d2b8 100644
+--- a/io_uring/io_uring.c
++++ b/io_uring/io_uring.c
+@@ -286,6 +286,7 @@ static __cold struct io_ring_ctx *io_ring_ctx_alloc(struct io_uring_params *p)
+ 	mutex_init(&ctx->tctx_lock);
+ 	ctx->submit_state.free_list.next = NULL;
+ 	INIT_HLIST_HEAD(&ctx->waitid_list);
++	INIT_LIST_HEAD(&ctx->waitid_pids);
+ 	xa_init_flags(&ctx->zcrx_ctxs, XA_FLAGS_ALLOC);
+ #ifdef CONFIG_FUTEX
+ 	INIT_HLIST_HEAD(&ctx->futex_list);
+@@ -965,6 +966,9 @@ bool io_req_post_cqe32(struct io_kiocb *req, struct io_uring_cqe cqe[2])
+ 	struct io_ring_ctx *ctx = req->ctx;
+ 	bool posted;
+ 
++	if (!wq_list_empty(&ctx->submit_state.compl_reqs))
++		__io_submit_flush_completions(ctx);
++
+ 	lockdep_assert(!io_wq_current_is_worker());
+ 	lockdep_assert_held(&ctx->uring_lock);
+ 
+@@ -1169,7 +1173,7 @@ static void io_free_batch_list(struct io_ring_ctx *ctx,
+ 		if (unlikely(req->flags & IO_REQ_CLEAN_SLOW_FLAGS)) {
+ 			if (req->flags & REQ_F_REISSUE) {
+ 				node = req->comp_list.next;
+-				req->flags &= ~REQ_F_REISSUE;
++				req->flags &= ~(REQ_F_REISSUE | REQ_F_FORCE_ASYNC);
+ 				io_queue_iowq(req);
+ 				continue;
+ 			}
+@@ -2614,7 +2618,7 @@ static int io_get_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
+ 
+ 		if (w->flags & ~IORING_REG_WAIT_TS)
+ 			return -EINVAL;
+-		ext_arg->min_time = READ_ONCE(w->min_wait_usec) * NSEC_PER_USEC;
++		ext_arg->min_time = us_to_ktime(READ_ONCE(w->min_wait_usec));
+ 		ext_arg->sig = u64_to_user_ptr(READ_ONCE(w->sigmask));
+ 		ext_arg->argsz = READ_ONCE(w->sigmask_sz);
+ 		if (w->flags & IORING_REG_WAIT_TS) {
+@@ -2643,7 +2647,7 @@ static int io_get_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
+ 	if (copy_from_user(&arg, uarg, sizeof(arg)))
+ 		return -EFAULT;
+ #endif
+-	ext_arg->min_time = arg.min_wait_usec * NSEC_PER_USEC;
++	ext_arg->min_time = us_to_ktime(arg.min_wait_usec);
+ 	ext_arg->sig = u64_to_user_ptr(arg.sigmask);
+ 	ext_arg->argsz = arg.sigmask_sz;
+ 	if (arg.ts) {
+diff --git a/io_uring/kbuf.c b/io_uring/kbuf.c
+index 78d29008919aaef1bf2ae9fe54cac2bbba20a224..1ee021497107996a8ff762d86c189f1191a352bc 100644
+--- a/io_uring/kbuf.c
++++ b/io_uring/kbuf.c
+@@ -211,6 +211,8 @@ static struct io_br_sel io_ring_buffer_select(struct io_kiocb *req, size_t *len,
+ 	buf_len = READ_ONCE(buf->len);
+ 	if (*len == 0 || *len > buf_len)
+ 		*len = buf_len;
++	/* ring provided buffers can be up to 4G, the commit takes an int */
++	*len = min_t(size_t, *len, MAX_RW_COUNT);
+ 	sel.addr = u64_to_user_ptr(READ_ONCE(buf->addr));
+ 	if (unlikely(!access_ok(sel.addr, *len))) {
+ 		sel.addr = NULL;
+diff --git a/io_uring/memmap.c b/io_uring/memmap.c
+index 8d88fc7221afa98af4379240b637ed16719ba660..630eb60acf1fff6783f000b403c90d702ce4d598 100644
+--- a/io_uring/memmap.c
++++ b/io_uring/memmap.c
+@@ -385,10 +385,9 @@ unsigned long io_uring_get_unmapped_area(struct file *filp, unsigned long addr,
+ 	 */
+ 	filp = NULL;
+ 	flags |= MAP_SHARED;
+-	pgoff = 0;	/* has been translated to ptr above */
++	pgoff = (uintptr_t)ptr >> PAGE_SHIFT;
+ #ifdef SHM_COLOUR
+ 	addr = (uintptr_t) ptr;
+-	pgoff = addr >> PAGE_SHIFT;
+ #else
+ 	addr = 0UL;
+ #endif
+diff --git a/io_uring/napi.c b/io_uring/napi.c
+index 54c1b328a89d31926f0e146ef14b5f4b3e70817d..65a72a1e067ed90c29e3680bada2bb39f593fee0 100644
+--- a/io_uring/napi.c
++++ b/io_uring/napi.c
+@@ -32,12 +32,6 @@ static struct io_napi_entry *io_napi_hash_find(struct hlist_head *hash_list,
+ 	return NULL;
+ }
+ 
+-static inline ktime_t net_to_ktime(unsigned long t)
+-{
+-	/* napi approximating usecs, reverse busy_loop_current_time */
+-	return ns_to_ktime(t << 10);
+-}
+-
+ int __io_napi_add_id(struct io_ring_ctx *ctx, unsigned int napi_id,
+ 		     unsigned int mode)
+ {
+@@ -138,8 +132,7 @@ static inline bool io_napi_busy_loop_timeout(struct io_wait_queue *iowq)
+ {
+ 	if (!iowq->napi_busy_poll_dt)
+ 		return true;
+-	return ktime_after(net_to_ktime(busy_loop_current_time()),
+-			   iowq->napi_busy_poll_end);
++	return ktime_after(ktime_get(), iowq->napi_busy_poll_end);
+ }
+ 
+ /* Uses an absolute deadline, so the napi loop can be re-entered */
+@@ -210,7 +203,7 @@ __io_napi_do_busy_loop(struct io_ring_ctx *ctx,
+ static void io_napi_blocking_busy_loop(struct io_ring_ctx *ctx,
+ 				       struct io_wait_queue *iowq)
+ {
+-	ktime_t now = net_to_ktime(busy_loop_current_time());
++	ktime_t now = ktime_get();
+ 	bool (*loop_end)(void *, unsigned long) = NULL;
+ 	void *loop_end_arg = NULL;
+ 	bool is_stale = false;
+diff --git a/io_uring/net.c b/io_uring/net.c
+index 7ba978b36d0f07adfbc55291562e451a0f8e434b..33622554b1a7c868d54c9bf80177a2e0909aad11 100644
+--- a/io_uring/net.c
++++ b/io_uring/net.c
+@@ -159,6 +159,18 @@ static bool io_net_retry(struct socket *sock, int flags)
+ 	return sock->type == SOCK_STREAM || sock->type == SOCK_SEQPACKET;
+ }
+ 
++/*
++ * A short SOCK_SEQPACKET receive is a whole record. Retrying it would append
++ * the next record. AF_ALG is SOCK_SEQPACKET without records and relies on
++ * the retry, so leave it as it was.
++ */
++static bool io_net_recv_retry(struct socket *sock, int flags)
++{
++	if (!(flags & MSG_WAITALL))
++		return false;
++	return sock->type == SOCK_STREAM || sock->sk->sk_family == AF_ALG;
++}
++
+ static void io_netmsg_iovec_free(struct io_async_msghdr *kmsg)
+ {
+ 	if (kmsg->vec.iovec)
+@@ -524,7 +536,8 @@ static inline bool io_send_finish(struct io_kiocb *req,
+ 	 * Don't start new bundles if the buffer list is empty, or if the
+ 	 * current operation needed to go through polling to complete.
+ 	 */
+-	if (bundle_finished || req->flags & (REQ_F_BL_EMPTY | REQ_F_POLLED))
++	if (bundle_finished || io_kbuf_is_empty(req, sel->buf_list) ||
++	    req->flags & REQ_F_POLLED)
+ 		goto finish;
+ 
+ 	/*
+@@ -549,6 +562,7 @@ int io_sendmsg(struct io_kiocb *req, unsigned int issue_flags)
+ 	struct io_async_msghdr *kmsg = req->async_data;
+ 	struct socket *sock;
+ 	unsigned flags;
++	size_t controllen;
+ 	int min_ret = 0;
+ 	int ret;
+ 
+@@ -567,8 +581,11 @@ int io_sendmsg(struct io_kiocb *req, unsigned int issue_flags)
+ 		min_ret = iov_iter_count(&kmsg->msg.msg_iter);
+ 
+ 	kmsg->msg.msg_control_user = sr->msg_control;
++	controllen = kmsg->msg.msg_controllen;
+ 
+ 	ret = __sys_sendmsg_sock(sock, &kmsg->msg, flags);
++	/* compat cmsg conversion changes it, restore it for a retry */
++	kmsg->msg.msg_controllen = controllen;
+ 
+ 	if (ret < min_ret) {
+ 		if (ret == -EAGAIN && (issue_flags & IO_URING_F_NONBLOCK))
+@@ -1121,7 +1138,7 @@ int io_recvmsg(struct io_kiocb *req, unsigned int issue_flags)
+ 			io_kbuf_recycle(req, sel.buf_list, issue_flags);
+ 			return IOU_RETRY;
+ 		}
+-		if (ret > 0 && io_net_retry(sock, flags) &&
++		if (ret > 0 && io_net_recv_retry(sock, flags) &&
+ 		    io_net_kbuf_can_retry(req, sel.buf_list, kmsg)) {
+ 			sr->done_io += ret;
+ 			/* msg_name and msg_namelen are filled in, leave them */
+@@ -1207,6 +1224,9 @@ static int io_recv_buf_select(struct io_kiocb *req, struct io_async_msghdr *kmsg
+ 		len = arg.out_len;
+ 	} else {
+ 		len = sel->val;
++		/* if mshot limited, ensure we don't go over */
++		if (sr->flags & IORING_RECV_MSHOT_LIM)
++			len = min_not_zero(len, sr->mshot_total_len);
+ 
+ 		*sel = io_buffer_select(req, &len, sr->buf_group, issue_flags);
+ 		if (!sel->addr)
+@@ -1235,6 +1255,7 @@ int io_recv(struct io_kiocb *req, unsigned int issue_flags)
+ 	int ret, min_ret = 0, consumed = 0;
+ 	bool force_nonblock = issue_flags & IO_URING_F_NONBLOCK;
+ 	bool mshot_finished;
++	unsigned int mshot_bytes = 0;
+ 	size_t len = 0;
+ 
+ 	sock = sock_from_file(req->file);
+@@ -1249,6 +1270,9 @@ int io_recv(struct io_kiocb *req, unsigned int issue_flags)
+ 	if (force_nonblock)
+ 		flags |= MSG_DONTWAIT;
+ 
++	/* the cap is per invocation, the last one may have left it set */
++	sr->flags &= ~IORING_RECV_MSHOT_CAP;
++
+ 	if (req->flags & REQ_F_IMPORT_BUFFER) {
+ 		ret = io_import_reg_buf(req, &kmsg->msg.msg_iter,
+ 					(u64)(uintptr_t)sr->buf, sr->len,
+@@ -1287,7 +1311,7 @@ int io_recv(struct io_kiocb *req, unsigned int issue_flags)
+ 			io_kbuf_recycle(req, sel.buf_list, issue_flags);
+ 			return IOU_RETRY;
+ 		}
+-		if (ret > 0 && io_net_retry(sock, flags) &&
++		if (ret > 0 && io_net_recv_retry(sock, flags) &&
+ 		    io_net_kbuf_can_retry(req, sel.buf_list, kmsg)) {
+ 			sr->len -= ret;
+ 			sr->buf += ret;
+@@ -1321,6 +1345,13 @@ int io_recv(struct io_kiocb *req, unsigned int issue_flags)
+ 	else
+ 		io_kbuf_recycle(req, sel.buf_list, issue_flags);
+ 
++	/* a non-bundle receive fills one buffer, which may be below the cap */
++	if (sr->mshot_len && ret > 0 && !(sr->flags & IORING_RECVSEND_BUNDLE)) {
++		mshot_bytes += ret;
++		if (mshot_bytes >= sr->mshot_len)
++			sr->flags |= IORING_RECV_MSHOT_CAP;
++	}
++
+ 	sel.val = ret;
+ 	if (!io_recv_finish(req, kmsg, &sel, mshot_finished, issue_flags, consumed))
+ 		goto retry_multishot;
+@@ -1602,8 +1633,12 @@ int io_sendmsg_zc(struct io_kiocb *req, unsigned int issue_flags)
+ 		kmsg->msg.msg_flags = msg_flags;
+ 		ret = sock_sendmsg(sock, &kmsg->msg);
+ 	} else {
++		size_t controllen = kmsg->msg.msg_controllen;
++
+ 		kmsg->msg.msg_control_user = sr->msg_control;
+ 		ret = __sys_sendmsg_sock(sock, &kmsg->msg, msg_flags);
++		/* compat cmsg conversion changes it, restore it for a retry */
++		kmsg->msg.msg_controllen = controllen;
+ 	}
+ 
+ 	if (unlikely(ret < min_ret)) {
+diff --git a/io_uring/openclose.c b/io_uring/openclose.c
+index 29fe31f16a2b2105033a402089e202f58f19a2b9..6f8a14f5ce59ccf3227a24b8d0afaecc5410f305 100644
+--- a/io_uring/openclose.c
++++ b/io_uring/openclose.c
+@@ -348,8 +348,13 @@ static int io_pipe_fixed(struct io_kiocb *req, struct file **files,
+ {
+ 	struct io_pipe *p = io_kiocb_to_cmd(req, struct io_pipe);
+ 	struct io_ring_ctx *ctx = req->ctx;
++	struct io_rsrc_data *data = &ctx->file_table.data;
++	struct io_rsrc_node *old_nodes[2] = {};
++	unsigned int old_slots[2] = {};
++	unsigned long alloc_hint;
+ 	bool alloc_slot;
+ 	int ret, fds[2] = { -1, -1 };
++	unsigned int i;
+ 	int slot = p->file_slot;
+ 
+ 	if (p->flags & O_CLOEXEC)
+@@ -358,6 +363,17 @@ static int io_pipe_fixed(struct io_kiocb *req, struct file **files,
+ 	alloc_slot = slot == IORING_FILE_INDEX_ALLOC;
+ 
+ 	io_ring_submit_lock(ctx, issue_flags);
++	alloc_hint = ctx->file_table.alloc_hint;
++
++	if (!alloc_slot && slot > 0) {
++		old_slots[0] = slot - 1;
++		old_slots[1] = slot;
++		for (i = 0; i < ARRAY_SIZE(old_nodes); i++) {
++			old_nodes[i] = io_rsrc_node_lookup(data, old_slots[i]);
++			if (old_nodes[i])
++				old_nodes[i]->refs++;
++		}
++	}
+ 
+ 	ret = __io_fixed_fd_install(ctx, files[0], slot);
+ 	if (ret < 0)
+@@ -383,16 +399,29 @@ static int io_pipe_fixed(struct io_kiocb *req, struct file **files,
+ 	 * they must still hold what was put there.
+ 	 */
+ 	if (!copy_to_user(p->fds, fds, sizeof(fds))) {
++		for (i = 0; i < ARRAY_SIZE(old_nodes); i++) {
++			if (old_nodes[i])
++				io_put_rsrc_node(ctx, old_nodes[i]);
++		}
+ 		io_ring_submit_unlock(ctx, issue_flags);
+ 		return 0;
+ 	}
+ 
+ 	ret = -EFAULT;
+ err:
+-	if (fds[0] != -1)
+-		io_fixed_fd_remove(ctx, fds[0]);
+-	if (fds[1] != -1)
+-		io_fixed_fd_remove(ctx, fds[1]);
++	for (i = 0; i < ARRAY_SIZE(fds); i++) {
++		if (fds[i] != -1) {
++			io_fixed_fd_remove(ctx, fds[i]);
++			if (old_nodes[i]) {
++				data->nodes[old_slots[i]] = old_nodes[i];
++				io_file_bitmap_set(&ctx->file_table, old_slots[i]);
++				old_nodes[i] = NULL;
++			}
++		}
++		if (old_nodes[i])
++			io_put_rsrc_node(ctx, old_nodes[i]);
++	}
++	ctx->file_table.alloc_hint = alloc_hint;
+ 	io_ring_submit_unlock(ctx, issue_flags);
+ 	return ret;
+ }
+diff --git a/io_uring/rw.c b/io_uring/rw.c
+index 0426c27f3c4c91e3b8bf1050f7dcf35fea960fd6..c5be78deb9a7d977a4effded26896219aa5ba2e3 100644
+--- a/io_uring/rw.c
++++ b/io_uring/rw.c
+@@ -489,8 +489,9 @@ static bool io_rw_should_reissue(struct io_kiocb *req)
+ 
+ 	if (!S_ISBLK(mode) && !S_ISREG(mode))
+ 		return false;
+-	if ((req->flags & REQ_F_NOWAIT) || (io_wq_current_is_worker() &&
+-	    !(req->flags & REQ_F_IOPOLL)))
++	if ((req->flags & REQ_F_NOWAIT) ||
++	    (!(req->flags & REQ_F_IOPOLL) &&
++	     !(rw->kiocb.ki_flags & IOCB_NOWAIT)))
+ 		return false;
+ 	/*
+ 	 * If ref is dying, we might be running poll reap from the exit work.
+diff --git a/io_uring/wait.c b/io_uring/wait.c
+index fb1c082993a7e0954f5a184c2d99b63611884280..074cdf073ca77f6ae4002039730ed8845bdc7e79 100644
+--- a/io_uring/wait.c
++++ b/io_uring/wait.c
+@@ -204,7 +204,7 @@ static inline int io_cqring_wait_schedule(struct io_ring_ctx *ctx,
+  * Wait until events become available, if we don't already have some. The
+  * application must reap them itself, as they reside on the shared cq ring.
+  */
+-int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
++int io_cqring_wait(struct io_ring_ctx *ctx, unsigned int min_events, u32 flags,
+ 		   struct ext_arg *ext_arg)
+ {
+ 	struct io_wait_queue iowq;
+@@ -212,7 +212,7 @@ int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
+ 	ktime_t start_time;
+ 	int ret, nr_wait;
+ 
+-	min_events = min_t(int, min_events, ctx->cq_entries);
++	min_events = min(min_events, ctx->cq_entries);
+ 
+ 	if (!io_allowed_run_tw(ctx))
+ 		return -EEXIST;
+diff --git a/io_uring/wait.h b/io_uring/wait.h
+index eb5ae8a6fc942787885d6a5c50db6a31d1b528fe..07e1e9ea03cd49790e0edb6fff18547e6921c8ed 100644
+--- a/io_uring/wait.h
++++ b/io_uring/wait.h
+@@ -38,7 +38,7 @@ struct ext_arg {
+ 	bool iowait;
+ };
+ 
+-int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
++int io_cqring_wait(struct io_ring_ctx *ctx, unsigned int min_events, u32 flags,
+ 		   struct ext_arg *ext_arg);
+ int io_run_task_work_sig(struct io_ring_ctx *ctx);
+ void io_cqring_do_overflow_flush(struct io_ring_ctx *ctx);
+diff --git a/io_uring/waitid.c b/io_uring/waitid.c
+index 986fb46639e8e00e2a12174e7a543a52332856a4..91d569b8eae48cda838a57b28bd90db228b9774a 100644
+--- a/io_uring/waitid.c
++++ b/io_uring/waitid.c
+@@ -7,6 +7,7 @@
+ #include <linux/fs.h>
+ #include <linux/file.h>
+ #include <linux/compat.h>
++#include <linux/hash.h>
+ #include <linux/io_uring.h>
+ 
+ #include <uapi/linux/io_uring.h>
+@@ -31,16 +32,196 @@ struct io_waitid {
+ 	struct wait_queue_head *head;
+ 	struct siginfo __user *infop;
+ 	struct waitid_info info;
++	bool hashed;
+ };
+ 
++/*
++ * Requests that wait for a specific pid share a single entry on the
++ * ->wait_chldexit waitqueue and are hashed on that pid, so that a child
++ * changing state only looks at the requests waiting for it, rather than
++ * run a callback for every pending request. A hashed request is linked into
++ * its bucket with its own waitqueue entry, which is otherwise unused. There's
++ * one of these per waitqueue that the requests of a ring wait on.
++ *
++ * ->list and ->nr are protected by ->uring_lock, the hash table by the
++ * waitqueue lock.
++ */
++struct io_waitid_pids {
++	struct list_head	list;
++	struct wait_queue_entry	wqe;
++	struct wait_queue_head	*head;
++	struct list_head	*hash;
++	unsigned int		hash_bits;
++	unsigned int		nr;
++};
++
++#define IO_WAITID_HASH_MIN_BITS	6
++#define IO_WAITID_HASH_MAX_BITS	16
++
++static void io_waitid_wake(struct io_kiocb *req);
++
++static struct list_head *io_waitid_pids_bucket(struct io_waitid_pids *wp,
++						struct pid *pid)
++{
++	return &wp->hash[hash_ptr(pid, wp->hash_bits)];
++}
++
++/* all tasks that may issue or complete a request share this */
++static struct wait_queue_head *io_waitid_head(struct io_kiocb *req)
++{
++	return &req->tctx->task->signal->wait_chldexit;
++}
++
++static int io_waitid_pids_wake(struct wait_queue_entry *wait,
++			       unsigned int mode, int sync, void *key)
++{
++	struct io_waitid_pids *wp = container_of(wait, struct io_waitid_pids, wqe);
++	struct task_struct *p = key;
++	struct pid *pid = task_pid(p);
++	struct wait_queue_entry *wqe, *tmp;
++
++	list_for_each_entry_safe(wqe, tmp, io_waitid_pids_bucket(wp, pid), entry) {
++		struct wait_opts *wo = container_of(wqe, struct wait_opts, child_wait);
++		struct io_waitid_async *iwa = container_of(wo, struct io_waitid_async, wo);
++
++		if (wo->wo_pid != pid)
++			continue;
++		if (!pid_child_should_wake(wo, p))
++			continue;
++		list_del_init(&wqe->entry);
++		io_waitid_wake(iwa->req);
++	}
++	return 0;
++}
++
++static struct list_head *io_waitid_pids_alloc_hash(unsigned int bits)
++{
++	struct list_head *hash;
++	unsigned int i;
++
++	hash = kvmalloc_array(1U << bits, sizeof(*hash), GFP_KERNEL_ACCOUNT);
++	if (hash) {
++		for (i = 0; i < (1U << bits); i++)
++			INIT_LIST_HEAD(&hash[i]);
++	}
++	return hash;
++}
++
++/* double the table if there are more requests than buckets, best effort */
++static void io_waitid_pids_grow(struct io_waitid_pids *wp)
++{
++	unsigned int i, bits = wp->hash_bits + 1;
++	struct list_head *hash, *old;
++
++	if (wp->nr <= (1U << wp->hash_bits) || bits > IO_WAITID_HASH_MAX_BITS)
++		return;
++	hash = io_waitid_pids_alloc_hash(bits);
++	if (!hash)
++		return;
++
++	spin_lock_irq(&wp->head->lock);
++	for (i = 0; i < (1U << wp->hash_bits); i++) {
++		struct wait_queue_entry *wqe, *tmp;
++
++		list_for_each_entry_safe(wqe, tmp, &wp->hash[i], entry) {
++			struct wait_opts *wo;
++
++			wo = container_of(wqe, struct wait_opts, child_wait);
++			list_move(&wqe->entry,
++				  &hash[hash_ptr(wo->wo_pid, bits)]);
++		}
++	}
++	old = wp->hash;
++	wp->hash = hash;
++	wp->hash_bits = bits;
++	spin_unlock_irq(&wp->head->lock);
++	kvfree(old);
++}
++
++static struct io_waitid_pids *io_waitid_pids_find(struct io_kiocb *req)
++{
++	struct wait_queue_head *head = io_waitid_head(req);
++	struct io_waitid_pids *wp;
++
++	lockdep_assert_held(&req->ctx->uring_lock);
++
++	list_for_each_entry(wp, &req->ctx->waitid_pids, list) {
++		if (wp->head == head)
++			return wp;
++	}
++	return NULL;
++}
++
++/* returns false on failure, the request then uses an entry of its own */
++static bool io_waitid_pids_get(struct io_kiocb *req)
++{
++	struct io_waitid_pids *wp;
++
++	wp = io_waitid_pids_find(req);
++	if (wp)
++		goto found;
++
++	wp = kzalloc_obj(*wp, GFP_KERNEL_ACCOUNT);
++	if (!wp)
++		return false;
++	wp->hash_bits = IO_WAITID_HASH_MIN_BITS;
++	wp->hash = io_waitid_pids_alloc_hash(wp->hash_bits);
++	if (!wp->hash) {
++		kfree(wp);
++		return false;
++	}
++	wp->head = io_waitid_head(req);
++	init_waitqueue_func_entry(&wp->wqe, io_waitid_pids_wake);
++	list_add(&wp->list, &req->ctx->waitid_pids);
++	add_wait_queue(wp->head, &wp->wqe);
++found:
++	wp->nr++;
++	io_waitid_pids_grow(wp);
++	return true;
++}
++
++static void io_waitid_pids_put(struct io_kiocb *req)
++{
++	struct io_waitid_pids *wp = io_waitid_pids_find(req);
++
++	if (WARN_ON_ONCE(!wp) || --wp->nr)
++		return;
++	remove_wait_queue(wp->head, &wp->wqe);
++	list_del(&wp->list);
++	kvfree(wp->hash);
++	kfree(wp);
++}
++
+ static void io_waitid_free(struct io_kiocb *req)
+ {
++	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
+ 	struct io_waitid_async *iwa = req->async_data;
+ 
++	if (iw->hashed)
++		io_waitid_pids_put(req);
+ 	put_pid(iwa->wo.wo_pid);
+ 	io_req_async_data_free(req);
+ }
+ 
++static void io_waitid_arm(struct io_kiocb *req)
++{
++	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
++	struct io_waitid_async *iwa = req->async_data;
++	struct io_waitid_pids *wp;
++
++	iw->head = io_waitid_head(req);
++	if (!iw->hashed) {
++		add_wait_queue(iw->head, &iwa->wo.child_wait);
++		return;
++	}
++
++	wp = io_waitid_pids_find(req);
++	spin_lock_irq(&iw->head->lock);
++	list_add(&iwa->wo.child_wait.entry,
++		 io_waitid_pids_bucket(wp, iwa->wo.wo_pid));
++	spin_unlock_irq(&iw->head->lock);
++}
++
+ static bool io_waitid_compat_copy_si(struct io_waitid *iw, int signo)
+ {
+ 	struct compat_siginfo __user *infop;
+@@ -126,7 +307,7 @@ static void io_waitid_remove_wq(struct io_kiocb *req)
+ 	}
+ }
+ 
+-static void io_waitid_complete(struct io_kiocb *req, int ret, bool copy_si)
++static void io_waitid_complete(struct io_kiocb *req, int ret)
+ {
+ 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
+ 
+@@ -138,7 +319,7 @@ static void io_waitid_complete(struct io_kiocb *req, int ret, bool copy_si)
+ 	hlist_del_init(&req->hash_node);
+ 	io_waitid_remove_wq(req);
+ 
+-	if (copy_si)
++	if (ret != -ECANCELED)
+ 		ret = io_waitid_finish(req, ret);
+ 	else
+ 		io_waitid_free(req);
+@@ -147,7 +328,7 @@ static void io_waitid_complete(struct io_kiocb *req, int ret, bool copy_si)
+ 	io_req_set_res(req, ret, 0);
+ }
+ 
+-static bool __io_waitid_cancel(struct io_kiocb *req, bool copy_si)
++static bool __io_waitid_cancel(struct io_kiocb *req)
+ {
+ 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
+ 
+@@ -166,32 +347,22 @@ static bool __io_waitid_cancel(struct io_kiocb *req, bool copy_si)
+ 	if (atomic_fetch_inc(&iw->refs) & IO_WAITID_REF_MASK)
+ 		return false;
+ 
+-	io_waitid_complete(req, -ECANCELED, copy_si);
++	io_waitid_complete(req, -ECANCELED);
+ 	io_req_queue_tw_complete(req, -ECANCELED);
+ 	return true;
+ }
+ 
+-static bool io_waitid_cancel_cb(struct io_kiocb *req)
+-{
+-	return __io_waitid_cancel(req, true);
+-}
+-
+-static bool io_waitid_cancel_nocopy_cb(struct io_kiocb *req)
+-{
+-	return __io_waitid_cancel(req, false);
+-}
+-
+ int io_waitid_cancel(struct io_ring_ctx *ctx, struct io_cancel_data *cd,
+ 		     unsigned int issue_flags)
+ {
+-	return io_cancel_remove(ctx, cd, issue_flags, &ctx->waitid_list, io_waitid_cancel_cb);
++	return io_cancel_remove(ctx, cd, issue_flags, &ctx->waitid_list, __io_waitid_cancel);
+ }
+ 
+ bool io_waitid_remove_all(struct io_ring_ctx *ctx, struct io_uring_task *tctx,
+ 			  bool cancel_all)
+ {
+ 	return io_cancel_remove_all(ctx, tctx, &ctx->waitid_list, cancel_all,
+-				       tctx ? io_waitid_cancel_cb : io_waitid_cancel_nocopy_cb);
++				    __io_waitid_cancel);
+ }
+ 
+ static inline bool io_waitid_drop_issue_ref(struct io_kiocb *req)
+@@ -221,7 +392,7 @@ static void io_waitid_cb(struct io_tw_req tw_req, io_tw_token_t tw)
+ 
+ 	io_tw_lock(ctx, tw);
+ 	if (unlikely(tw.cancel)) {
+-		io_waitid_complete(req, -ECANCELED, false);
++		io_waitid_complete(req, -ECANCELED);
+ 		io_req_task_complete(tw_req, tw);
+ 		return;
+ 	}
+@@ -240,8 +411,7 @@ static void io_waitid_cb(struct io_tw_req tw_req, io_tw_token_t tw)
+ 		/* Don't retry if cancel found it meanwhile */
+ 		ret = -ECANCELED;
+ 		if (!(atomic_read(&iw->refs) & IO_WAITID_CANCEL_FLAG)) {
+-			iw->head = &current->signal->wait_chldexit;
+-			add_wait_queue(iw->head, &iwa->wo.child_wait);
++			io_waitid_arm(req);
+ 			ret = __do_wait(&iwa->wo);
+ 			if (ret == -ERESTARTSYS) {
+ 				/* retry armed, drop our ref */
+@@ -252,23 +422,14 @@ static void io_waitid_cb(struct io_tw_req tw_req, io_tw_token_t tw)
+ 		}
+ 	}
+ 
+-	io_waitid_complete(req, ret, true);
++	io_waitid_complete(req, ret);
+ 	io_req_task_complete(tw_req, tw);
+ }
+ 
+-static int io_waitid_wait(struct wait_queue_entry *wait, unsigned mode,
+-			  int sync, void *key)
++/* called with the waitqueue lock held and the request off the waitqueue */
++static void io_waitid_wake(struct io_kiocb *req)
+ {
+-	struct wait_opts *wo = container_of(wait, struct wait_opts, child_wait);
+-	struct io_waitid_async *iwa = container_of(wo, struct io_waitid_async, wo);
+-	struct io_kiocb *req = iwa->req;
+ 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
+-	struct task_struct *p = key;
+-
+-	if (!pid_child_should_wake(wo, p))
+-		return 0;
+-
+-	list_del_init(&wait->entry);
+ 
+ 	/*
+ 	 * Cancel or issue is in progress. Leave ->head alone, so that whoever
+@@ -276,13 +437,27 @@ static int io_waitid_wait(struct wait_queue_entry *wait, unsigned mode,
+ 	 * before it can complete and free it.
+ 	 */
+ 	if (atomic_fetch_inc(&iw->refs) & IO_WAITID_REF_MASK)
+-		return 1;
++		return;
+ 
+ 	/* pairs with the smp_load_acquire() in io_waitid_remove_wq() */
+ 	smp_store_release(&iw->head, NULL);
+ 
+ 	req->io_task_work.func = io_waitid_cb;
+ 	__io_req_task_work_add(req, IOU_F_TWQ_IN_WAKE);
++}
++
++static int io_waitid_wait(struct wait_queue_entry *wait, unsigned mode,
++			  int sync, void *key)
++{
++	struct wait_opts *wo = container_of(wait, struct wait_opts, child_wait);
++	struct io_waitid_async *iwa = container_of(wo, struct io_waitid_async, wo);
++	struct task_struct *p = key;
++
++	if (!pid_child_should_wake(wo, p))
++		return 0;
++
++	list_del_init(&wait->entry);
++	io_waitid_wake(iwa->req);
+ 	return 1;
+ }
+ 
+@@ -298,6 +473,7 @@ int io_waitid_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
+ 	if (unlikely(!iwa))
+ 		return -ENOMEM;
+ 	iwa->req = req;
++	iw->hashed = false;
+ 
+ 	iw->which = READ_ONCE(sqe->len);
+ 	iw->upid = READ_ONCE(sqe->fd);
+@@ -339,12 +515,13 @@ int io_waitid(struct io_kiocb *req, unsigned int issue_flags)
+ 	 * iw->head is valid under the ring lock, and as long as the request
+ 	 * is on the waitid_list where cancelations may find it.
+ 	 */
+-	iw->head = &current->signal->wait_chldexit;
+ 	hlist_add_head(&req->hash_node, &ctx->waitid_list);
+ 
+ 	init_waitqueue_func_entry(&iwa->wo.child_wait, io_waitid_wait);
+ 	iwa->wo.child_wait.private = req->tctx->task;
+-	add_wait_queue(iw->head, &iwa->wo.child_wait);
++	if (iwa->wo.wo_type == PIDTYPE_PID && iwa->wo.wo_pid)
++		iw->hashed = io_waitid_pids_get(req);
++	io_waitid_arm(req);
+ 
+ 	ret = __do_wait(&iwa->wo);
+ 	if (ret == -ERESTARTSYS) {
+@@ -354,7 +531,7 @@ int io_waitid(struct io_kiocb *req, unsigned int issue_flags)
+ 		 */
+ 		if (!io_waitid_drop_issue_ref(req)) {
+ 			if (io_wq_cancel_seen(req, issue_flags))
+-				__io_waitid_cancel(req, true);
++				__io_waitid_cancel(req);
+ 			io_ring_submit_unlock(ctx, issue_flags);
+ 			return IOU_ISSUE_SKIP_COMPLETE;
+ 		}
+diff --git a/io_uring/zcrx.c b/io_uring/zcrx.c
+index 9ee53a458dbf582c9911f569dfde901b3ba96ec1..907494c8e02a7eda219dc70f870f9abc23a3bbad 100644
+--- a/io_uring/zcrx.c
++++ b/io_uring/zcrx.c
+@@ -92,7 +92,7 @@ static int io_area_max_shift(struct io_zcrx_mem *mem)
+ 	unsigned i;
+ 
+ 	for_each_sgtable_dma_sg(sgt, sg, i)
+-		shift = min(shift, __ffs(sg_dma_len(sg)));
++		shift = min(shift, __ffs(sg_dma_len(sg) | sg_dma_address(sg)));
+ 	return shift;
+ }
+ 
+@@ -1521,17 +1521,12 @@ static void zcrx_return_buffers(netmem_ref *netmems, unsigned nr)
+ 	}
+ }
+ 
+-static int zcrx_flush_rq(struct io_ring_ctx *ctx, struct io_zcrx_ifq *zcrx,
+-			 struct zcrx_ctrl *ctrl)
++static void io_zcrx_flush_rq(struct io_zcrx_ifq *zcrx)
+ {
+-	struct zcrx_ctrl_flush_rq *frq = &ctrl->zc_flush;
+ 	netmem_ref netmems[ZCRX_FLUSH_BATCH];
+ 	unsigned total = 0;
+ 	unsigned nr;
+ 
+-	if (!mem_is_zero(&frq->__resv, sizeof(frq->__resv)))
+-		return -EINVAL;
+-
+ 	do {
+ 		struct zcrx_rq *rq = &zcrx->rq;
+ 
+@@ -1546,7 +1541,17 @@ static int zcrx_flush_rq(struct io_ring_ctx *ctx, struct io_zcrx_ifq *zcrx,
+ 			break;
+ 		cond_resched();
+ 	} while (nr == ZCRX_FLUSH_BATCH && total < zcrx->rq.nr_entries);
++}
++
++static int zcrx_flush_rq(struct io_ring_ctx *ctx, struct io_zcrx_ifq *zcrx,
++			 struct zcrx_ctrl *ctrl)
++{
++	struct zcrx_ctrl_flush_rq *frq = &ctrl->zc_flush;
++
++	if (!mem_is_zero(&frq->__resv, sizeof(frq->__resv)))
++		return -EINVAL;
+ 
++	io_zcrx_flush_rq(zcrx);
+ 	return 0;
+ }
+ 
+@@ -1660,20 +1665,28 @@ static struct net_iov *io_alloc_fallback_niov(struct io_zcrx_ifq *ifq)
+ {
+ 	struct net_iov *niov = NULL;
+ 	unsigned area_idx;
++	bool reclaimed = false;
+ 
+ 	if (!ifq->kern_readable)
+ 		return NULL;
+ 
+-	guard(spinlock_bh)(&ifq->alloc_lock);
+-
+-	for (area_idx = 0; area_idx < ifq->nr_areas; area_idx++) {
+-		niov = zcrx_get_free_niov(ifq->areas[area_idx]);
+-		if (niov) {
+-			page_pool_fragment_netmem(net_iov_to_netmem(niov), 1);
+-			return niov;
++retry:
++	scoped_guard(spinlock_bh, &ifq->alloc_lock) {
++		for (area_idx = 0; area_idx < ifq->nr_areas; area_idx++) {
++			niov = zcrx_get_free_niov(ifq->areas[area_idx]);
++			if (niov) {
++				page_pool_fragment_netmem(net_iov_to_netmem(niov), 1);
++				return niov;
++			}
+ 		}
+ 	}
+ 
++	if (!reclaimed) {
++		io_zcrx_flush_rq(ifq);
++		reclaimed = true;
++		goto retry;
++	}
++
+ 	return NULL;
+ }
+ 
+diff --git a/net/bluetooth/hci_conn.c b/net/bluetooth/hci_conn.c
+index e86b7a310ad60112192db4945dde2f6086c993b8..8962f3a359f10e07ae5f83b4e5faef8d7c2b7918 100644
+--- a/net/bluetooth/hci_conn.c
++++ b/net/bluetooth/hci_conn.c
+@@ -282,6 +282,7 @@ static int hci_enhanced_setup_sync(struct hci_dev *hdev, void *data)
+ 	__u16 handle = conn_handle->handle;
+ 	struct hci_cp_enhanced_setup_sync_conn cp;
+ 	const struct sco_param *param;
++	bool broken_hci_tu_size;
+ 
+ 	if (!hci_conn_valid(hdev, conn))
+ 		return -ECANCELED;
+@@ -295,6 +296,9 @@ static int hci_enhanced_setup_sync(struct hci_dev *hdev, void *data)
+ 
+ 	conn->attempt++;
+ 
++	broken_hci_tu_size = hci_test_quirk(hdev,
++					    HCI_QUIRK_BROKEN_HCI_TRANSPORT_UNIT_SIZE);
++
+ 	memset(&cp, 0x00, sizeof(cp));
+ 
+ 	cp.handle   = cpu_to_le16(handle);
+@@ -327,7 +331,7 @@ static int hci_enhanced_setup_sync(struct hci_dev *hdev, void *data)
+ 		cp.out_pcm_sample_payload_msb_pos = 0;
+ 		cp.in_data_path = conn->codec.data_path;
+ 		cp.out_data_path = conn->codec.data_path;
+-		if (conn->codec.data_path) {
++		if (conn->codec.data_path || broken_hci_tu_size) {
+ 			cp.in_transport_unit_size = 1;
+ 			cp.out_transport_unit_size = 1;
+ 		}
+@@ -355,7 +359,7 @@ static int hci_enhanced_setup_sync(struct hci_dev *hdev, void *data)
+ 		cp.out_pcm_sample_payload_msb_pos = 0;
+ 		cp.in_data_path = conn->codec.data_path;
+ 		cp.out_data_path = conn->codec.data_path;
+-		if (conn->codec.data_path) {
++		if (conn->codec.data_path || broken_hci_tu_size) {
+ 			cp.in_transport_unit_size = 1;
+ 			cp.out_transport_unit_size = 1;
+ 		}
+@@ -388,7 +392,7 @@ static int hci_enhanced_setup_sync(struct hci_dev *hdev, void *data)
+ 		cp.out_pcm_sample_payload_msb_pos = 0;
+ 		cp.in_data_path = conn->codec.data_path;
+ 		cp.out_data_path = conn->codec.data_path;
+-		if (conn->codec.data_path) {
++		if (conn->codec.data_path || broken_hci_tu_size) {
+ 			cp.in_transport_unit_size = 16;
+ 			cp.out_transport_unit_size = 16;
+ 		}

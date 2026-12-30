@@ -1,5 +1,5 @@
 #!/bin/bash
-# Prepare src/common-test4-mc from a verified src/common (4788aa775571eec24e297525193cf89fd848d262)
+# Prepare src/common-test4-mc from a verified src/common (58100c8ee9f03e1b92dc2a0473f8d450d528aa9d)
 # by applying the OnePlus 13 7.3.11 GKI patch series in order.
 set -euo pipefail
 cd "$(dirname "$0")/.."
