@@ -52,7 +52,7 @@ if [[ $variant == test4 || $variant == test4b ]]; then
     if [[ $variant == test4b ]]; then
         "$src/scripts/config" --file "$out/.config" \
             -d CFI -d KASAN -d KFENCE -d SHADOW_CALL_STACK -d HARDENED_USERCOPY \
-            -d UBSAN -d FORTIFY_SOURCE -d ARM64_SVE -d ARM64_SME -d PANIC_ON_OOPS \
+            -d UBSAN -d FORTIFY_SOURCE -d ARM64_SVE -d ARM64_SME -d ARM_SPE_PMU -d PANIC_ON_OOPS \
             --set-str CMDLINE "console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig"
     fi
 else

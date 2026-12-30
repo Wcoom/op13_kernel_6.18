@@ -38,7 +38,7 @@ for repo in mods8750 msm8750 hmbird; do
         exit 1
     }
 done
-for patch in memcomp-swap fq-guard autoswap autofdo ptshare hans sched; do
+for patch in memcomp-swap fq-guard autoswap autofdo ptshare hans oryon-tune sched; do
     git -C "$C" apply --reverse --check "$ROOT/scripts/ack-7311-op13-$patch.patch" || {
         echo "build_release_7311: check the prepared GKI tree ($patch)" >&2
         exit 1
@@ -59,6 +59,13 @@ GKI_MAKE=("${KMAKE[@]}" "CLANG_AUTOFDO_PROFILE=$profile")
 
 check_release_config() {
     for opt in SWAP OP13_AUTOSWAP MEMCOMP CRYPTO_LZ4 CRYPTO_LZ4HC CRYPTO_ZSTD ZSMALLOC \
+               FUNCTION_ALIGNMENT_16B CRC32_ARCH CRYPTO_CRC32 CRYPTO_CRC32C \
+               CRYPTO_GHASH_ARM64_CE CRYPTO_AES_ARM64_CE_BLK CRYPTO_AES_ARM64_CE_CCM \
+               CRYPTO_SHA3 CRYPTO_SM3 CRYPTO_SM4_ARM64_CE CRYPTO_SM4_ARM64_CE_BLK \
+               CRYPTO_SM4_ARM64_CE_CCM CRYPTO_SM4_ARM64_CE_GCM \
+               CRYPTO_LIB_AES_ARCH CRYPTO_LIB_SHA1_ARCH CRYPTO_LIB_SHA256_ARCH \
+               CRYPTO_LIB_SHA512_ARCH CRYPTO_LIB_SHA3_ARCH CRYPTO_LIB_SM3_ARCH \
+               CRYPTO_LIB_CHACHA_ARCH CRYPTO_LIB_POLY1305_ARCH CRYPTO_LIB_GF128HASH_ARCH CRYPTO_LIB_NH_ARCH \
                TCP_CONG_BBR DEFAULT_BBR NET_SCH_FQ NET_SCH_DEFAULT DEFAULT_FQ NET_SCH_FQ_GUARD \
                PTSHARE PER_VMA_LOCK SPLIT_PTE_PTLOCKS AUTOFDO_CLANG SCHED_BORE \
                SCHED_CLASS_EXT ANDROID_BINDER_IPC_RUST ANDROID_VENDOR_HOOKS \
@@ -69,6 +76,10 @@ check_release_config() {
             exit 1
         }
     done
+    grep -qx 'CONFIG_FUNCTION_ALIGNMENT=16' "$O/.config" || {
+        echo 'build_release_7311: need CONFIG_FUNCTION_ALIGNMENT=16' >&2
+        exit 1
+    }
     grep -qx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"' "$O/.config" || {
         echo 'build_release_7311: need CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"' >&2
         exit 1
@@ -81,7 +92,7 @@ check_release_config() {
         echo 'build_release_7311: need CONFIG_DEFAULT_NET_SCH="fq"' >&2
         exit 1
     }
-    for off in HUGETLB_PAGE ZRAM ZSWAP; do
+    for off in HUGETLB_PAGE ZRAM ZSWAP ARM64_SVE ARM64_SME ARM_SPE_PMU; do
         if grep -Eq "^CONFIG_$off=[ym]$" "$O/.config"; then
             echo "build_release_7311: CONFIG_$off must be disabled" >&2
             exit 1
@@ -101,6 +112,9 @@ GKI_CMDLINE=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$C/arch/arm64/configs/g
     -e MEMCOMP --set-str MEMCOMP_DEFAULT_COMPRESSOR zstd -d MEMCOMP_DEBUG_STATS \
     -e ZSMALLOC --set-val ZSMALLOC_CHAIN_SIZE 16 -d ZSMALLOC_STAT \
     -e CRYPTO_LZ4 -e CRYPTO_LZ4HC -e CRYPTO_ZSTD \
+    -e CRYPTO_AES_ARM64_CE_CCM -e CRYPTO_SHA3 -e CRYPTO_SM3 -e CRYPTO_CRC32 -e CRYPTO_CRC32C \
+    -e CRYPTO_SM4_ARM64_CE -e CRYPTO_SM4_ARM64_CE_BLK -e CRYPTO_SM4_ARM64_CE_CCM -e CRYPTO_SM4_ARM64_CE_GCM \
+    -d ARM64_SVE -d ARM64_SME -d ARM_SPE_PMU \
     -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e DEFAULT_BBR -d DEFAULT_CUBIC --set-str DEFAULT_TCP_CONG bbr \
     -e NET_SCH_FQ -e NET_SCH_DEFAULT -e DEFAULT_FQ -d DEFAULT_PFIFO_FAST --set-str DEFAULT_NET_SCH fq \
     -e NET_SCH_FQ_GUARD \

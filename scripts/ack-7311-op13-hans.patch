@@ -8,13 +8,12 @@ Apply after the r3 Rust Binder patch.
 diff --git a/drivers/android/binder/Makefile b/drivers/android/binder/Makefile
 --- a/drivers/android/binder/Makefile
 +++ b/drivers/android/binder/Makefile
-@@ -6,5 +6,6 @@
+@@ -6,4 +6,5 @@
  	rust_binder_main.o	\
  	rust_binderfs.o		\
  	rust_binder_events.o
 +rust_binder-y += op13_hans.o
  
- RUSTFLAGS_rust_binder_main.o += -Ctarget-cpu=oryon-1 -Copt-level=3
 diff --git a/drivers/android/binder/op13_hans.c b/drivers/android/binder/op13_hans.c
 new file mode 100644
 --- /dev/null

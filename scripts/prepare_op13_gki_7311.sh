@@ -37,6 +37,7 @@ PATCHES=(
     ack-7311-op13-autofdo.patch
     ack-7311-op13-ptshare.patch
     ack-7311-op13-hans.patch
+    ack-7311-op13-oryon-tune.patch
     ack-7311-op13-sched.patch
     ack-7311-op13-autoswap.patch
 )
