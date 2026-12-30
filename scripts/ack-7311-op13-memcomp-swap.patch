@@ -80,7 +80,7 @@ index a8d84ee55..b795f0a5b 100644
  	  If unsure, say N.
  
 diff --git a/mm/memcomp.c b/mm/memcomp.c
-index b4468d25c..dc35cf545 100644
+index b4468d25c..a9317ee51 100644
 --- a/mm/memcomp.c
 +++ b/mm/memcomp.c
 @@ -55,6 +55,7 @@
@@ -258,7 +258,7 @@ index b4468d25c..dc35cf545 100644
  static u8 memcomp_select_pool_idx(void)
  {
  	return raw_smp_processor_id() % memcomp_nr_pools;
-@@ -981,6 +1084,602 @@ void memcomp_count_normal_swap_fallback(void)
+@@ -981,6 +1084,606 @@ void memcomp_count_normal_swap_fallback(void)
  }
  #endif
  
@@ -800,6 +800,10 @@ index b4468d25c..dc35cf545 100644
 +static bool memcomp_writeback_pressure_active(int nid)
 +{
 +	/* A scope lives for one shrink_node call; budget bounds its I/O. */
++#ifdef CONFIG_OP13_AUTOSWAP
++	if (!memcomp_writeback_allowed())
++		return false;
++#endif
 +	return memcomp_writeback_scope_active(nid) &&
 +		!atomic_read(&memcomp_writeback_stopped[nid]) &&
 +		READ_ONCE(memcomp_writeback_budget[nid]) > 0;
@@ -861,7 +865,7 @@ index b4468d25c..dc35cf545 100644
  static bool memcomp_can_retry_alloc(void)
  {
  	/* PF_MEMALLOC prevents recursive reclaim and permits net progress. */
-@@ -2492,6 +3191,448 @@ memcomp_store_precomp(const struct memcomp_store_ctx *store,
+@@ -2492,6 +3195,452 @@ memcomp_store_precomp(const struct memcomp_store_ctx *store,
   * on each, NULL to have them looked up here.
   */
  
@@ -1089,6 +1093,10 @@ index b4468d25c..dc35cf545 100644
 +
 +	(void)work;
 +
++#ifdef CONFIG_OP13_AUTOSWAP
++	if (!memcomp_writeback_allowed())
++		return;
++#endif
 +	if (!memcomp_is_enabled() || !total_swap_pages)
 +		return;
 +	if (get_nr_swap_pages() <= 0)
@@ -1310,7 +1318,7 @@ index b4468d25c..dc35cf545 100644
  /*
   * Core load - decompress one page from @entry into @dst.  Sleeps on the
   * token lock and possibly swap IO; never called under the PTE lock.
-@@ -2501,23 +3642,105 @@ memcomp_store_precomp(const struct memcomp_store_ctx *store,
+@@ -2501,23 +3650,105 @@ memcomp_store_precomp(const struct memcomp_store_ctx *store,
  #include "memcomp/consumers.h"
  #include "memcomp/recomp.h"
  
@@ -1429,7 +1437,7 @@ index b4468d25c..dc35cf545 100644
  
  unsigned int memcomp_pte_batch(pte_t *start_pte, unsigned int max_nr)
  {
-@@ -3221,6 +4444,19 @@ static void memcomp_destroy_decomp_ctxs(void)
+@@ -3221,6 +4452,19 @@ static void memcomp_destroy_decomp_ctxs(void)
  	}
  }
  
@@ -1449,7 +1457,7 @@ index b4468d25c..dc35cf545 100644
  /* Set everything up for memcomp_compressor and enable memcomp. */
  static int memcomp_start(void)
  {
-@@ -3239,6 +4475,16 @@ static int memcomp_start(void)
+@@ -3239,6 +4483,16 @@ static int memcomp_start(void)
  		spin_lock_init(&memcomp_lrus[i].lock);
  		INIT_LIST_HEAD(&memcomp_lrus[i].entries);
  		atomic_long_set(&memcomp_lrus[i].nr_entries, 0);
@@ -1466,7 +1474,7 @@ index b4468d25c..dc35cf545 100644
  	}
  
  	for (i = 0; i < MEMCOMP_NR_LOCKS; i++)
-@@ -3354,9 +4600,22 @@ static int memcomp_start(void)
+@@ -3354,9 +4608,22 @@ static int memcomp_start(void)
  		goto err_decomp;
  	}
  
@@ -1489,7 +1497,7 @@ index b4468d25c..dc35cf545 100644
  	if (memcomp_meta_shrinker) {
  		memcomp_meta_shrinker->count_objects = mc16_meta_shrinker_count;
  		memcomp_meta_shrinker->scan_objects = mc16_meta_shrinker_scan;
-@@ -3376,6 +4635,10 @@ static int memcomp_start(void)
+@@ -3376,6 +4643,10 @@ static int memcomp_start(void)
  
  	return 0;
  
@@ -1500,7 +1508,7 @@ index b4468d25c..dc35cf545 100644
  err_decomp:
  	memcomp_destroy_decomp_ctxs();
  err_comp:
-@@ -3843,6 +5106,47 @@ static ssize_t placement_events_show(struct kobject *kobj,
+@@ -3843,6 +5114,47 @@ static ssize_t placement_events_show(struct kobject *kobj,
   * maps to exactly one entry and frees with it - so what remains here is
   * the writeback control loop and its outcomes.
   */
@@ -1548,7 +1556,7 @@ index b4468d25c..dc35cf545 100644
  #endif
  
  #ifdef CONFIG_MEMCOMP_DEBUG_STATS
-@@ -4153,6 +5457,8 @@ static struct kobj_attribute compressor_attr = __ATTR_RO(compressor);
+@@ -4153,6 +5465,8 @@ static struct kobj_attribute compressor_attr = __ATTR_RO(compressor);
  #ifdef CONFIG_MEMCOMP_DEBUG_STATS
  static struct kobj_attribute placement_events_attr =
  	__ATTR_RO(placement_events);
@@ -1557,7 +1565,7 @@ index b4468d25c..dc35cf545 100644
  static struct kobj_attribute events_attr = __ATTR_RO(events);
  static struct kobj_attribute admission_events_attr =
  	__ATTR_RO(admission_events);
-@@ -4168,6 +5474,7 @@ static struct attribute *memcomp_attrs[] = {
+@@ -4168,6 +5482,7 @@ static struct attribute *memcomp_attrs[] = {
  	MEMCOMP_RECOMP_ATTRS
  #ifdef CONFIG_MEMCOMP_DEBUG_STATS
  	&placement_events_attr.attr,
@@ -2324,10 +2332,10 @@ index 000000000..b48e73b9a
 +#endif /* _MM_MEMCOMP_WRITEBACK_H */
 diff --git a/mm/memcomp/writeback_batch.h b/mm/memcomp/writeback_batch.h
 new file mode 100644
-index 000000000..69784a320
+index 000000000..cd8267bb4
 --- /dev/null
 +++ b/mm/memcomp/writeback_batch.h
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,396 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _MM_MEMCOMP_WRITEBACK_BATCH_H
 +#define _MM_MEMCOMP_WRITEBACK_BATCH_H
@@ -2585,6 +2593,14 @@ index 000000000..69784a320
 +		return ret;
 +	}
 +
++#ifdef CONFIG_OP13_AUTOSWAP
++	/* W 串行化所有提交，配额还计入已提交但尚未完成的物理页。 */
++	if (!memcomp_writeback_begin_io()) {
++		folio_put_swap(folio, NULL);
++		memcomp_drop_swapcache_folio(folio, false);
++		return -EDQUOT;
++	}
++#endif
 +	folio_set_reclaim(folio);
 +	__folio_mark_uptodate(folio);
 +	mc16_writeback_submit(folio);
@@ -2676,6 +2692,9 @@ index 000000000..69784a320
 +		int error;
 +
 +		folio_lock(folio);
++#ifdef CONFIG_OP13_AUTOSWAP
++		memcomp_writeback_end_io(!folio_test_dirty(folio), s->nr);
++#endif
 +		if (folio_test_dirty(folio)) {
 +			unsigned int j;
 +

@@ -1,4 +1,57 @@
-index fce919aa9..999ea0e1b 100644
+diff --git a/block/genhd.c b/block/genhd.c
+--- a/block/genhd.c
++++ b/block/genhd.c
+@@ -25,6 +25,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/badblocks.h>
+ #include <linux/part_stat.h>
++#include <linux/op13_autoswap.h>
+ #include <linux/blktrace_api.h>
+ 
+ #include "blk-throttle.h"
+@@ -34,6 +35,13 @@
+ #include "blk-cgroup.h"
+ 
+ static struct kobject *block_depr;
++
++#ifdef CONFIG_OP13_AUTOSWAP
++struct kobject *op13_block_depr_get(void)
++{
++	return kobject_get(block_depr);
++}
++#endif
+ 
+ /*
+  * Unique, monotonically increasing sequential number associated with block
+diff --git a/drivers/base/core.c b/drivers/base/core.c
+--- a/drivers/base/core.c
++++ b/drivers/base/core.c
+@@ -25,6 +25,7 @@
+ #include <linux/notifier.h>
+ #include <linux/of.h>
+ #include <linux/of_device.h>
++#include <linux/op13_autoswap.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/sched/mm.h>
+ #include <linux/sched/signal.h>
+@@ -3376,6 +3377,16 @@
+ 		return &parent->kobj;
+ 	return NULL;
+ }
++
++#ifdef CONFIG_OP13_AUTOSWAP
++/* 只借用原生父目录查找；该临时设备从不注册到 block_class。 */
++struct kobject *op13_block_virtual_parent(void)
++{
++	struct device dev = { .class = &block_class };
++
++	return get_device_parent(&dev, NULL);
++}
++#endif
+ 
+ static inline bool live_in_glue_dir(struct kobject *kobj,
+ 				    struct device *dev)
+diff --git a/drivers/block/loop.c b/drivers/block/loop.c
 --- a/drivers/block/loop.c
 +++ b/drivers/block/loop.c
 @@ -35,6 +35,7 @@
@@ -9,18 +62,19 @@ index fce919aa9..999ea0e1b 100644
  #include <uapi/linux/loop.h>
  
  /* Possible states of device */
-@@ -1008,20 +1009,16 @@ static void loop_update_limits(struct loop_device *lo, struct queue_limits *lim,
+@@ -1008,20 +1009,16 @@
  		lim->discard_granularity = 0;
  }
  
 -static int loop_configure(struct loop_device *lo, blk_mode_t mode,
 -			  struct block_device *bdev,
 -			  const struct loop_config *config)
+-{
+-	struct file *file = fget(config->fd);
 +static int loop_configure_file(struct loop_device *lo, blk_mode_t mode,
 +			       struct block_device *bdev, struct file *file,
 +			       const struct loop_config *config)
- {
--	struct file *file = fget(config->fd);
++{
  	struct queue_limits lim;
  	int error;
  	loff_t size;
@@ -33,7 +87,7 @@ index fce919aa9..999ea0e1b 100644
  	error = loop_check_backing_file(file);
  	if (error) {
  		fput(file);
-@@ -1038,7 +1035,7 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+@@ -1038,7 +1035,7 @@
  	 * here to avoid changing device under exclusive owner.
  	 */
  	if (!(mode & BLK_OPEN_EXCL)) {
@@ -42,7 +96,7 @@ index fce919aa9..999ea0e1b 100644
  		if (error)
  			goto out_putf;
  	}
-@@ -1126,7 +1123,7 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+@@ -1126,7 +1123,7 @@
  		loop_reread_partitions(lo);
  
  	if (!(mode & BLK_OPEN_EXCL))
@@ -51,7 +105,7 @@ index fce919aa9..999ea0e1b 100644
  
  	return 0;
  
-@@ -1134,7 +1131,7 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+@@ -1134,12 +1131,24 @@
  	loop_global_unlock(lo, is_loop);
  out_bdev:
  	if (!(mode & BLK_OPEN_EXCL))
@@ -60,10 +114,10 @@ index fce919aa9..999ea0e1b 100644
  out_putf:
  	fput(file);
  	/* This is safe: open() is still holding a reference. */
-@@ -1142,6 +1139,18 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+ 	module_put(THIS_MODULE);
  	return error;
- }
- 
++}
++
 +static int loop_configure(struct loop_device *lo, blk_mode_t mode,
 +			  struct block_device *bdev,
 +			  const struct loop_config *config)
@@ -74,12 +128,10 @@ index fce919aa9..999ea0e1b 100644
 +		return -EBADF;
 +
 +	return loop_configure_file(lo, mode, bdev, file, config);
-+}
-+
+ }
+ 
  static void __loop_clr_fd(struct loop_device *lo)
- {
- 	struct queue_limits lim;
-@@ -2243,6 +2252,83 @@ static int loop_control_get_free(int idx)
+@@ -2243,6 +2252,83 @@
  	return id;
  }
  
@@ -164,7 +216,6 @@ index fce919aa9..999ea0e1b 100644
  			       unsigned long parm)
  {
 diff --git a/fs/f2fs/file.c b/fs/f2fs/file.c
-index aaec10da8..43f171b92 100644
 --- a/fs/f2fs/file.c
 +++ b/fs/f2fs/file.c
 @@ -25,6 +25,7 @@
@@ -175,7 +226,7 @@ index aaec10da8..43f171b92 100644
  
  #include "f2fs.h"
  #include "node.h"
-@@ -3645,16 +3646,12 @@ int f2fs_pin_file_control(struct inode *inode, bool inc)
+@@ -3645,15 +3646,11 @@
  	return 0;
  }
  
@@ -186,17 +237,18 @@ index aaec10da8..43f171b92 100644
  	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 -	__u32 pin;
  	int ret = 0;
- 
+-
 -	if (get_user(pin, (__u32 __user *)arg))
 -		return -EFAULT;
--
+ 
  	if (!S_ISREG(inode->i_mode))
  		return -EINVAL;
- 
-@@ -3719,6 +3716,23 @@ static int f2fs_ioc_set_pin_file(struct file *filp, unsigned long arg)
+@@ -3717,6 +3714,23 @@
+ 	inode_unlock(inode);
+ 	mnt_drop_write_file(filp);
  	return ret;
- }
- 
++}
++
 +#ifdef CONFIG_OP13_AUTOSWAP
 +int op13_f2fs_set_pin_file_kernel(struct file *filp, __u32 pin)
 +{
@@ -212,17 +264,56 @@ index aaec10da8..43f171b92 100644
 +		return -EFAULT;
 +
 +	return __f2fs_ioc_set_pin_file(filp, pin);
-+}
-+
+ }
+ 
  static int f2fs_ioc_get_pin_file(struct file *filp, unsigned long arg)
- {
- 	struct inode *inode = file_inode(filp);
+diff --git a/include/linux/memcomp.h b/include/linux/memcomp.h
+--- a/include/linux/memcomp.h
++++ b/include/linux/memcomp.h
+@@ -45,6 +45,38 @@
+ };
+ 
+ #ifdef CONFIG_MEMCOMP
++
++/* 仅供内置 ColorOS 桥接使用；不修改现有模块结构体或导出符号。 */
++struct memcomp_bridge_stats {
++	u64 orig_data_size, compr_data_size, mem_used_total, mem_used_max;
++	u64 same_pages, limit_bytes;
++	u64 wb_cnt, wb_pages, wb_bytes, wb_daily_bytes;
++};
++
++struct memcomp_swappiness_config {
++	int vm_swappiness, direct_swappiness, swapd_swappiness;
++	int threshold1_vm_swappiness, threshold1_swappiness_size;
++	int threshold2_vm_swappiness, threshold2_swappiness_size;
++	int dyn_direct_swappiness, dyn_direct_threshold_mb;
++};
++
++void memcomp_get_bridge_stats(struct memcomp_bridge_stats *out);
++void memcomp_get_compressor_name(char *buf, size_t len);
++bool memcomp_get_dedup_enabled(void);
++void memcomp_set_dedup_enabled(bool en);
++void memcomp_swappiness_get(struct memcomp_swappiness_config *out);
++int memcomp_swappiness_set(unsigned int kind, const int *values);
++int memcomp_dynamic_swappiness(bool direct);
++void memcomp_writeback_set_enabled(bool en);
++bool memcomp_writeback_allowed(void);
++void memcomp_writeback_set_dev_life(bool stop);
++bool memcomp_writeback_get_dev_life(void);
++void memcomp_writeback_set_quota_day(u64 bytes);
++u64 memcomp_writeback_get_quota_day(void);
++#ifdef CONFIG_OP13_AUTOSWAP
++bool memcomp_writeback_begin_io(void);
++void memcomp_writeback_end_io(bool success, unsigned int pages);
++#endif
+ 
+ bool memcomp_available(void);
+ void memcomp_tune_swappiness(int *swappiness);
 diff --git a/include/linux/op13_autoswap.h b/include/linux/op13_autoswap.h
 new file mode 100644
-index 000000000..ba006951f
 --- /dev/null
 +++ b/include/linux/op13_autoswap.h
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,24 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef _LINUX_OP13_AUTOSWAP_H
 +#define _LINUX_OP13_AUTOSWAP_H
@@ -231,6 +322,10 @@ index 000000000..ba006951f
 +
 +struct cred;
 +struct file;
++struct kobject;
++
++struct kobject *op13_block_virtual_parent(void);
++struct kobject *op13_block_depr_get(void);
 +
 +#ifdef CONFIG_KSU
 +extern struct cred *ksu_cred;
@@ -244,31 +339,29 @@ index 000000000..ba006951f
 +
 +#endif /* _LINUX_OP13_AUTOSWAP_H */
 diff --git a/mm/Kconfig b/mm/Kconfig
-index 4c60e712f..da5a856c2 100644
 --- a/mm/Kconfig
 +++ b/mm/Kconfig
-@@ -184,6 +184,16 @@ config MEMCOMP_DEBUG_STATS
+@@ -184,6 +184,16 @@
  	  These counters add hot-path accounting and are intended for
  	  diagnosis and tuning.  If unsure, say N.
  
 +config OP13_AUTOSWAP
 +	bool "OnePlus 13 ColorOS dual-layer encrypted swap auto-activation"
-+	depends on SWAP && BLK_DEV_LOOP=y && BLK_DEV_DM=y && F2FS_FS=y
++	depends on SWAP && MEMCOMP && BLK_DEV_LOOP=y && BLK_DEV_DM=y && F2FS_FS=y
 +	default y
 +	help
-+	  Automatically formats and enables ColorOS's hardware-encrypted
-+	  hybridswap_crypto partition (high priority) and an F2FS pinned
-+	  Direct-IO loop swapfile under /data/nandswap (low priority) from
-+	  kernel space after Android boot completes, without userspace scripts.
++	  Provide native ColorOS HybridSwap sysfs and swappiness proc bridges
++	  over memcomp. A ColorOS enable event activates the encrypted
++	  hybridswap_crypto partition and an F2FS pinned Direct-IO loop
++	  swapfile, following persistent Settings size and storage limits.
 +
  config ZSMALLOC
  	tristate
  
 diff --git a/mm/Makefile b/mm/Makefile
-index 4b9279c42..055bf604e 100644
 --- a/mm/Makefile
 +++ b/mm/Makefile
-@@ -76,6 +76,7 @@ ifdef CONFIG_MMU
+@@ -76,6 +76,7 @@
  endif
  
  obj-$(CONFIG_SWAP)	+= page_io.o swap_state.o swapfile.o
@@ -276,12 +369,269 @@ index 4b9279c42..055bf604e 100644
  obj-$(CONFIG_ZSWAP)	+= zswap.o
  obj-$(CONFIG_MEMCOMP)	+= memcomp.o
  obj-$(CONFIG_HAS_DMA)	+= dmapool.o
+diff --git a/mm/memcomp.c b/mm/memcomp.c
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -4797,6 +4797,242 @@
+ static unsigned int memcomp_max_stored_pct = 75;
+ module_param_named(max_stored_pct, memcomp_max_stored_pct, uint, 0644);
+ 
++/* 查询路径更新峰值，不给压缩热路径增加原子操作。 */
++static atomic64_t memcomp_pool_peak_bytes = ATOMIC64_INIT(0);
++static DEFINE_SPINLOCK(memcomp_bridge_wb_lock);
++static bool memcomp_bridge_wb_enabled = true;
++static bool memcomp_bridge_dev_life;
++static u64 memcomp_bridge_quota_day;
++static u64 memcomp_bridge_wb_day;
++static u64 memcomp_bridge_wb_daily_bytes;
++#ifdef CONFIG_OP13_AUTOSWAP
++static u64 memcomp_bridge_wb_inflight_bytes;
++#endif
++static u64 memcomp_bridge_wb_cnt;
++static u64 memcomp_bridge_wb_pages;
++static u64 memcomp_bridge_wb_bytes;
++
++/* 调用者持有 memcomp_bridge_wb_lock；跨日只重置当日已完成写入量。 */
++static void memcomp_bridge_wb_roll_day(void)
++{
++	u64 day = ktime_get_boottime_seconds() / 86400;
++
++	if (day != memcomp_bridge_wb_day) {
++		memcomp_bridge_wb_day = day;
++		memcomp_bridge_wb_daily_bytes = 0;
++	}
++}
++
++static bool memcomp_bridge_wb_allowed_locked(void)
++{
++	memcomp_bridge_wb_roll_day();
++	return memcomp_bridge_wb_enabled && !memcomp_bridge_dev_life &&
++		(!memcomp_bridge_quota_day ||
++		 memcomp_bridge_wb_daily_bytes < memcomp_bridge_quota_day);
++}
++
++bool memcomp_writeback_allowed(void)
++{
++	unsigned long flags;
++	bool allowed;
++
++	spin_lock_irqsave(&memcomp_bridge_wb_lock, flags);
++	allowed = memcomp_bridge_wb_allowed_locked();
++	spin_unlock_irqrestore(&memcomp_bridge_wb_lock, flags);
++	return allowed;
++}
++
++void memcomp_writeback_set_enabled(bool en)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&memcomp_bridge_wb_lock, flags);
++	memcomp_bridge_wb_enabled = en;
++	spin_unlock_irqrestore(&memcomp_bridge_wb_lock, flags);
++}
++
++void memcomp_writeback_set_dev_life(bool stop)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&memcomp_bridge_wb_lock, flags);
++	memcomp_bridge_dev_life = stop;
++	spin_unlock_irqrestore(&memcomp_bridge_wb_lock, flags);
++}
++
++bool memcomp_writeback_get_dev_life(void)
++{
++	return READ_ONCE(memcomp_bridge_dev_life);
++}
++
++void memcomp_writeback_set_quota_day(u64 bytes)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&memcomp_bridge_wb_lock, flags);
++	memcomp_bridge_quota_day = bytes;
++	spin_unlock_irqrestore(&memcomp_bridge_wb_lock, flags);
++}
++
++u64 memcomp_writeback_get_quota_day(void)
++{
++	return READ_ONCE(memcomp_bridge_quota_day);
++}
++
++#ifdef CONFIG_OP13_AUTOSWAP
++bool memcomp_writeback_begin_io(void)
++{
++	unsigned long flags;
++	bool allowed;
++
++	spin_lock_irqsave(&memcomp_bridge_wb_lock, flags);
++	allowed = memcomp_bridge_wb_allowed_locked();
++	if (allowed && memcomp_bridge_quota_day) {
++		u64 remaining = memcomp_bridge_quota_day -
++			memcomp_bridge_wb_daily_bytes;
++
++		allowed = memcomp_bridge_wb_inflight_bytes <= remaining &&
++			PAGE_SIZE <= remaining - memcomp_bridge_wb_inflight_bytes;
++	}
++	if (allowed)
++		memcomp_bridge_wb_inflight_bytes += PAGE_SIZE;
++	spin_unlock_irqrestore(&memcomp_bridge_wb_lock, flags);
++	return allowed;
++}
++
++void memcomp_writeback_end_io(bool success, unsigned int pages)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&memcomp_bridge_wb_lock, flags);
++	memcomp_bridge_wb_roll_day();
++	memcomp_bridge_wb_inflight_bytes -= PAGE_SIZE;
++	if (success) {
++		memcomp_bridge_wb_cnt++;
++		memcomp_bridge_wb_pages += pages;
++		memcomp_bridge_wb_bytes += PAGE_SIZE;
++		memcomp_bridge_wb_daily_bytes += PAGE_SIZE;
++	}
++	spin_unlock_irqrestore(&memcomp_bridge_wb_lock, flags);
++}
++#endif
++
++void memcomp_get_bridge_stats(struct memcomp_bridge_stats *out)
++{
++	unsigned long flags;
++	u64 pool = memcomp_pool_total_size();
++	s64 peak = atomic64_read(&memcomp_pool_peak_bytes);
++
++	while (pool > (u64)peak &&
++	       !atomic64_try_cmpxchg(&memcomp_pool_peak_bytes, &peak, pool))
++		;
++	out->orig_data_size = mc16_zero_stored_bytes(atomic64_read(&memcomp_stored_bytes));
++	out->compr_data_size = (u64)atomic64_read(&memcomp_compressed_bytes);
++	out->mem_used_total = pool;
++	out->mem_used_max = atomic64_read(&memcomp_pool_peak_bytes);
++	out->same_pages = mc16_zero_pages();
++	out->limit_bytes = ((u64)totalram_pages() << PAGE_SHIFT) / 100 *
++		READ_ONCE(memcomp_max_stored_pct);
++	spin_lock_irqsave(&memcomp_bridge_wb_lock, flags);
++	memcomp_bridge_wb_roll_day();
++	out->wb_cnt = memcomp_bridge_wb_cnt;
++	out->wb_pages = memcomp_bridge_wb_pages;
++	out->wb_bytes = memcomp_bridge_wb_bytes;
++	out->wb_daily_bytes = memcomp_bridge_wb_daily_bytes;
++	spin_unlock_irqrestore(&memcomp_bridge_wb_lock, flags);
++}
++
++void memcomp_get_compressor_name(char *buf, size_t len)
++{
++	mutex_lock(&memcomp_select_lock);
++	strscpy(buf, memcomp_compressor, len);
++	mutex_unlock(&memcomp_select_lock);
++}
++
++bool memcomp_get_dedup_enabled(void)
++{
++	return READ_ONCE(mc16_dedup_enabled);
++}
++
++void memcomp_set_dedup_enabled(bool en)
++{
++	WRITE_ONCE(mc16_dedup_enabled, en);
++}
++
++static int memcomp_swapd_swappiness = 200;
++static int threshold1_vm_swappiness;
++static int threshold1_swappiness_size;
++static int threshold2_vm_swappiness;
++static int threshold2_swappiness_size;
++static int dyn_direct_swappiness;
++static int dyn_direct_threshold_mb;
++
++void memcomp_swappiness_get(struct memcomp_swappiness_config *out)
++{
++	out->vm_swappiness = READ_ONCE(memcomp_kswapd_swappiness);
++	out->direct_swappiness = READ_ONCE(memcomp_direct_swappiness);
++	out->swapd_swappiness = READ_ONCE(memcomp_swapd_swappiness);
++	out->threshold1_vm_swappiness = READ_ONCE(threshold1_vm_swappiness);
++	out->threshold1_swappiness_size = READ_ONCE(threshold1_swappiness_size);
++	out->threshold2_vm_swappiness = READ_ONCE(threshold2_vm_swappiness);
++	out->threshold2_swappiness_size = READ_ONCE(threshold2_swappiness_size);
++	out->dyn_direct_swappiness = READ_ONCE(dyn_direct_swappiness);
++	out->dyn_direct_threshold_mb = READ_ONCE(dyn_direct_threshold_mb);
++}
++
++int memcomp_swappiness_set(unsigned int kind, const int *v)
++{
++	if (kind == 0) {
++		if (v[1] < 0 || v[1] > MAX_SWAPPINESS)
++			return -EINVAL;
++		switch (v[0]) {
++		case 0: WRITE_ONCE(memcomp_kswapd_swappiness, v[1]); break;
++		case 1: WRITE_ONCE(memcomp_direct_swappiness, v[1]); break;
++		case 2: WRITE_ONCE(memcomp_swapd_swappiness, v[1]); break;
++		default: return -EINVAL;
++		}
++	} else if (kind == 1) {
++		if (v[0] < 0 || v[0] > MAX_SWAPPINESS || v[1] < 0 ||
++		    v[2] < 0 || v[2] > MAX_SWAPPINESS || v[3] < 0)
++			return -EINVAL;
++		WRITE_ONCE(threshold1_vm_swappiness, v[0]);
++		WRITE_ONCE(threshold1_swappiness_size, v[1]);
++		WRITE_ONCE(threshold2_vm_swappiness, v[2]);
++		WRITE_ONCE(threshold2_swappiness_size, v[3]);
++	} else if (kind == 2) {
++		if (v[0] < 0 || v[0] > MAX_SWAPPINESS || v[1] < 0)
++			return -EINVAL;
++		WRITE_ONCE(dyn_direct_swappiness, v[0]);
++		WRITE_ONCE(dyn_direct_threshold_mb, v[1]);
++	} else {
++		return -EINVAL;
++	}
++	return 0;
++}
++
++int memcomp_dynamic_swappiness(bool direct)
++{
++	struct memcomp_swappiness_config c;
++	u64 file_mb = ((u64)global_node_page_state(NR_ACTIVE_FILE) +
++		       global_node_page_state(NR_INACTIVE_FILE)) >> (20 - PAGE_SHIFT);
++	int value;
++
++	memcomp_swappiness_get(&c);
++	if (direct) {
++		value = c.direct_swappiness;
++		if (c.dyn_direct_threshold_mb && file_mb >= (u64)c.dyn_direct_threshold_mb)
++			value = c.dyn_direct_swappiness;
++	} else {
++		value = c.vm_swappiness;
++		/* 原厂先匹配第一档，档位 swappiness 为零时回退基础值。 */
++		if (c.threshold1_swappiness_size && file_mb >= (u64)c.threshold1_swappiness_size)
++			value = c.threshold1_vm_swappiness ?: c.vm_swappiness;
++		else if (c.threshold2_swappiness_size && file_mb >= (u64)c.threshold2_swappiness_size)
++			value = c.threshold2_vm_swappiness ?: c.vm_swappiness;
++	}
++	return clamp(value, 0, MAX_SWAPPINESS);
++}
++
+ void memcomp_tune_swappiness(int *swappiness)
+ {
+ 	u64 limit;
+@@ -4811,10 +5047,7 @@
+ 		*swappiness = 0;
+ 		return;
+ 	}
+-	*swappiness = clamp(current_is_kswapd() ?
+-			    READ_ONCE(memcomp_kswapd_swappiness) :
+-			    READ_ONCE(memcomp_direct_swappiness),
+-			    0, MAX_SWAPPINESS);
++	*swappiness = memcomp_dynamic_swappiness(!current_is_kswapd());
+ }
+ 
+ bool memcomp_throttle_direct_reclaim_bypass(void)
 diff --git a/mm/op13_autoswap.c b/mm/op13_autoswap.c
 new file mode 100644
-index 000000000..7b5d33c83
 --- /dev/null
 +++ b/mm/op13_autoswap.c
-@@ -0,0 +1,594 @@
+@@ -0,0 +1,698 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Pure in-kernel ColorOS dual-layer encrypted swap activation for OnePlus 13.
@@ -292,7 +642,7 @@ index 000000000..7b5d33c83
 + *   formatted in-kernel with SWAPSPACE2 and activated with SWAP_FLAG_DISCARD.
 + *
 + * Layer 2 (low priority, default prio=10):
-+ *   ColorOS per-boot fscrypt directory /data/nandswap/swapfile (default 12 GiB),
++ *   ColorOS per-boot fscrypt directory /data/nandswap/swapfile (Settings size),
 + *   pinned on F2FS (FI_PIN_FILE), preallocated in 256 MiB chunks, bound to an
 + *   in-kernel 4 KiB Direct-IO loop device, and activated without discard so
 + *   pinned F2FS extents are never hole-punched.
@@ -300,6 +650,7 @@ index 000000000..7b5d33c83
 +
 +#define pr_fmt(fmt) "op13_autoswap: " fmt
 +
++#include <crypto/acompress.h>
 +#include <linux/blkdev.h>
 +#include <linux/cred.h>
 +#include <linux/dcache.h>
@@ -313,7 +664,10 @@ index 000000000..7b5d33c83
 +#include <linux/init_task.h>
 +#include <linux/kernel.h>
 +#include <linux/kthread.h>
++#include <linux/kobject.h>
++#include <linux/kstrtox.h>
 +#include <linux/magic.h>
++#include <linux/memcomp.h>
 +#include <linux/minmax.h>
 +#include <linux/mm.h>
 +#include <linux/moduleparam.h>
@@ -321,13 +675,22 @@ index 000000000..7b5d33c83
 +#include <linux/op13_autoswap.h>
 +#include <linux/path.h>
 +#include <linux/pid.h>
++#include <linux/proc_fs.h>
 +#include <linux/rcupdate.h>
++#include <linux/seq_file.h>
 +#include <linux/sched/task.h>
 +#include <linux/slab.h>
 +#include <linux/statfs.h>
 +#include <linux/string.h>
 +#include <linux/swap.h>
++#include <linux/sysfs.h>
++#include <linux/sysinfo.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <linux/workqueue.h>
 +#include <uapi/linux/loop.h>
++
++#include "op13_properties.h"
 +
 +#define OP13_HYBRIDSWAP_MAPPER	"/dev/block/mapper/hybridswap_crypto"
 +#define OP13_NANDSWAP_DIR	"/data/nandswap"
@@ -335,9 +698,8 @@ index 000000000..7b5d33c83
 +
 +#define OP13_MIN_PART_BYTES	(64ULL << 20)
 +#define OP13_FALLOC_CHUNK_BYTES	(256ULL << 20)
-+#define OP13_POLL_INTERVAL_MS	1000
-+#define OP13_MAX_WAIT_SECS	180
-+#define OP13_BOTH_WAIT_SECS	90
++#define OP13_PROPERTIES_MAX_BYTES (256U << 10)
++#define OP13_PROPERTIES_FILE "/data/property/persistent_properties"
 +
 +static bool enable = true;
 +module_param(enable, bool, 0444);
@@ -351,14 +713,12 @@ index 000000000..7b5d33c83
 +static bool file_enable = true;
 +module_param(file_enable, bool, 0444);
 +
-+static unsigned int file_mb = 12288;
++static unsigned int file_mb;
 +module_param(file_mb, uint, 0444);
++MODULE_PARM_DESC(file_mb, "0 follows ColorOS Settings; nonzero overrides swapfile MiB");
 +
 +static int file_prio = 10;
 +module_param(file_prio, int, 0444);
-+
-+static unsigned int min_free_mb = 8192;
-+module_param(min_free_mb, uint, 0444);
 +
 +static bool part_active;
 +module_param(part_active, bool, 0444);
@@ -366,11 +726,51 @@ index 000000000..7b5d33c83
 +static bool file_active;
 +module_param(file_active, bool, 0444);
 +
++static unsigned int active_part_mb;
++module_param(active_part_mb, uint, 0444);
++
++static unsigned int coloros_swapsize_gb;
++module_param(coloros_swapsize_gb, uint, 0444);
++
++static unsigned int coloros_storage_min_gb = 19;
++module_param(coloros_storage_min_gb, uint, 0444);
++
 +static unsigned int active_file_mb;
 +module_param(active_file_mb, uint, 0444);
 +
 +static int loop_idx = -1;
 +module_param(loop_idx, int, 0444);
++
++static DEFINE_MUTEX(op13_bridge_lock);
++static DEFINE_MUTEX(op13_activation_lock);
++static bool op13_core_enabled = true;
++static bool op13_requested_enabled;
++static bool op13_bridge_enabled;
++static bool op13_activating;
++static u64 op13_request_seq;
++static char op13_loop_device[PATH_MAX] = OP13_HYBRIDSWAP_MAPPER;
++static unsigned long op13_zram_increase;
++static u64 op13_disksize;
++static int op13_loglevel;
++
++static void op13_activate_workfn(struct work_struct *work);
++static DECLARE_WORK(op13_activate_work, op13_activate_workfn);
++
++static bool op13_activation_requested(void)
++{
++	return enable && READ_ONCE(op13_core_enabled) &&
++		READ_ONCE(op13_requested_enabled);
++}
++
++/* 持有 bridge_lock；重复 enable 写入不派生并行激活线程。 */
++static void op13_request_activation_locked(void)
++{
++	if (op13_activation_requested() && !op13_activating &&
++	    !op13_bridge_enabled) {
++		op13_activating = true;
++		schedule_work(&op13_activate_work);
++	}
++}
 +
 +static bool op13_sync_init_root(void)
 +{
@@ -437,14 +837,15 @@ index 000000000..7b5d33c83
 +	}
 +}
 +
-+static bool op13_probe_hybridswap(struct path *out_path, u64 *out_bytes)
++static bool op13_probe_hybridswap(const char *dev_path,
++				  struct path *out_path, u64 *out_bytes)
 +{
 +	struct path p;
 +	struct inode *inode;
 +	struct file *bdev_file;
 +	u64 nr_bytes;
 +
-+	if (kern_path(OP13_HYBRIDSWAP_MAPPER, LOOKUP_FOLLOW, &p))
++	if (kern_path(dev_path, LOOKUP_FOLLOW, &p))
 +		return false;
 +
 +	inode = d_inode(p.dentry);
@@ -563,15 +964,15 @@ index 000000000..7b5d33c83
 +	return err;
 +}
 +
-+static void op13_activate_hybridswap(void)
++static void op13_activate_hybridswap(const char *dev_path)
 +{
 +	struct path part_path;
 +	u64 nr_bytes = 0;
 +	char *path_buf;
-+	const char *swapon_path = OP13_HYBRIDSWAP_MAPPER;
++	const char *swapon_path = dev_path;
 +	int flags, err;
 +
-+	if (!op13_probe_hybridswap(&part_path, &nr_bytes)) {
++	if (!op13_probe_hybridswap(dev_path, &part_path, &nr_bytes)) {
 +		pr_warn("hybridswap_crypto not ready, skipping partition swap\n");
 +		return;
 +	}
@@ -585,6 +986,10 @@ index 000000000..7b5d33c83
 +	}
 +	path_put(&part_path);
 +
++	if (!op13_activation_requested()) {
++		kfree(path_buf);
++		return;
++	}
 +	err = op13_mkswap_path(swapon_path, nr_bytes);
 +	if (err) {
 +		pr_err("failed to format %s (%llu MiB): %d\n",
@@ -596,10 +1001,12 @@ index 000000000..7b5d33c83
 +	flags = SWAP_FLAG_PREFER |
 +		(clamp(part_prio, 0, SWAP_FLAG_PRIO_MASK) & SWAP_FLAG_PRIO_MASK) |
 +		SWAP_FLAG_DISCARD;
-+	err = op13_swapon_retry(swapon_path, flags);
++	err = op13_activation_requested() ?
++		op13_swapon_retry(swapon_path, flags) : -ECANCELED;
 +	if (err) {
 +		pr_err("swapon(%s) failed: %d\n", swapon_path, err);
 +	} else {
++		WRITE_ONCE(active_part_mb, (unsigned int)(nr_bytes >> 20));
 +		WRITE_ONCE(part_active, true);
 +		pr_info("activated hybridswap_crypto on %s (%llu MiB, prio=%d, discard=on)\n",
 +			swapon_path, nr_bytes >> 20,
@@ -609,35 +1016,36 @@ index 000000000..7b5d33c83
 +	kfree(path_buf);
 +}
 +
++
 +static unsigned int op13_pick_swapfile_mb(const struct path *dir_path)
 +{
 +	static const unsigned int fallbacks[] = { 8192, 4096 };
++	unsigned int part_mb = READ_ONCE(active_part_mb);
++	unsigned int total_mb = READ_ONCE(coloros_swapsize_gb) * 1024;
++	unsigned int reserve_mb = READ_ONCE(coloros_storage_min_gb) * 1024;
++	unsigned int req = file_mb ?: (total_mb > part_mb ? total_mb - part_mb : 0);
 +	struct kstatfs st;
 +	u64 avail_mb;
-+	unsigned int req = file_mb;
 +	size_t i;
 +
-+	if (!req)
++	if (!req || vfs_statfs(dir_path, &st))
 +		return 0;
-+
-+	if (vfs_statfs(dir_path, &st))
-+		return 0;
-+
-+	avail_mb = ((u64)st.f_bavail * (u64)st.f_bsize) >> 20;
-+	if (avail_mb >= (u64)req + (u64)min_free_mb)
++	avail_mb = ((u64)st.f_bavail * st.f_bsize) >> 20;
++	if (avail_mb >= (u64)req + reserve_mb)
 +		return req;
-+
 +	for (i = 0; i < ARRAY_SIZE(fallbacks); i++) {
-+		if (fallbacks[i] < req &&
-+		    avail_mb >= (u64)fallbacks[i] + (u64)min_free_mb) {
-+			pr_warn("/data free=%llu MiB, stepping swapfile from %u MiB down to %u MiB\n",
-+				avail_mb, req, fallbacks[i]);
-+			return fallbacks[i];
++		unsigned int fallback = fallbacks[i] > part_mb ?
++			fallbacks[i] - part_mb : 0;
++
++		if (fallback && fallback < req &&
++		    avail_mb >= (u64)fallback + reserve_mb) {
++			pr_warn("/data free=%llu MiB, reducing file to %u MiB (total %u MiB)\n",
++				avail_mb, fallback, fallbacks[i]);
++			return fallback;
 +		}
 +	}
-+
-+	pr_warn("/data free=%llu MiB below required %u+%u MiB, skipping swapfile\n",
-+		avail_mb, req, min_free_mb);
++	pr_warn("/data free=%llu MiB below %u+%u MiB, skipping swapfile\n",
++		avail_mb, req, reserve_mb);
 +	return 0;
 +}
 +
@@ -726,7 +1134,8 @@ index 000000000..7b5d33c83
 +		u64 chunk = min_t(u64, OP13_FALLOC_CHUNK_BYTES,
 +				  total_bytes - done);
 +
-+		err = vfs_fallocate(filp, 0, (loff_t)done, (loff_t)chunk);
++		err = op13_activation_requested() ?
++			vfs_fallocate(filp, 0, (loff_t)done, (loff_t)chunk) : -ECANCELED;
 +		if (err) {
 +			pr_err("fallocate failed at %llu/%llu MiB: %d\n",
 +			       done >> 20, total_bytes >> 20, err);
@@ -746,13 +1155,20 @@ index 000000000..7b5d33c83
 +		return;
 +	}
 +
-+	idx = op13_loop_bind_file_kernel(filp, PAGE_SIZE, LO_FLAGS_DIRECT_IO,
++	idx = op13_loop_bind_file_kernel(filp, 4096, LO_FLAGS_DIRECT_IO,
 +					 &dio);
 +	filp_close(filp, NULL);
 +	flush_delayed_fput();
 +	if (idx < 0) {
 +		pr_err("loop bind failed for %s: %d\n",
 +		       OP13_NANDSWAP_FILE, idx);
++		op13_unlink_swapfile();
++		return;
++	}
++
++	if (!dio) {
++		pr_err("loop%d did not enable Direct-IO\n", idx);
++		op13_loop_unbind_kernel(idx);
 +		op13_unlink_swapfile();
 +		return;
 +	}
@@ -780,7 +1196,8 @@ index 000000000..7b5d33c83
 +	 */
 +	flags = SWAP_FLAG_PREFER |
 +		(clamp(file_prio, 0, SWAP_FLAG_PRIO_MASK) & SWAP_FLAG_PRIO_MASK);
-+	err = op13_swapon_retry(loop_path, flags);
++	err = op13_activation_requested() ?
++		op13_swapon_retry(loop_path, flags) : -ECANCELED;
 +	if (err) {
 +		pr_err("swapon(%s) failed: %d\n", loop_path, err);
 +		op13_loop_unbind_kernel(idx);
@@ -797,87 +1214,712 @@ index 000000000..7b5d33c83
 +		dio ? "on" : "off");
 +}
 +
-+static int op13_autoswap_thread(void *unused)
++static int op13_read_settings(struct op13_settings *settings)
 +{
-+	int elapsed;
-+	bool part_ready = false, dir_ready = false;
++	struct file *filp;
++	loff_t size, pos = 0;
++	u8 *data;
++	int err = 0;
 +
-+	if (!enable || (!part_enable && !file_enable))
-+		return 0;
-+
-+	if (unshare_fs_struct()) {
-+		pr_err("unshare_fs_struct failed\n");
-+		return 0;
++	filp = filp_open(OP13_PROPERTIES_FILE, O_RDONLY, 0);
++	if (IS_ERR(filp))
++		return PTR_ERR(filp);
++	size = i_size_read(file_inode(filp));
++	if (size <= 0 || size > OP13_PROPERTIES_MAX_BYTES) {
++		err = size ? -EFBIG : -ENODATA;
++		goto close;
 +	}
-+
-+	/* Allow second-stage init and SELinux policy/cred setup to finish. */
-+	msleep(5000);
-+
-+	for (elapsed = 5; elapsed < OP13_MAX_WAIT_SECS; elapsed++) {
-+		const struct cred *old_cred, *owned_cred;
-+
-+		if (kthread_should_stop())
-+			return 0;
-+
-+		if (op13_sync_init_root() &&
-+		    op13_enter_priv_creds(&old_cred, &owned_cred)) {
-+			part_ready = op13_probe_hybridswap(NULL, NULL);
-+			dir_ready = op13_probe_nandswap_dir(NULL);
-+			op13_exit_priv_creds(old_cred, owned_cred);
-+
-+			if (part_ready && dir_ready)
-+				break;
-+			if (elapsed >= OP13_BOTH_WAIT_SECS &&
-+			    ((part_enable && part_ready) ||
-+			     (file_enable && dir_ready)))
-+				break;
-+		}
-+
-+		msleep(OP13_POLL_INTERVAL_MS);
++	data = kvmalloc(size, GFP_KERNEL);
++	if (!data) {
++		err = -ENOMEM;
++		goto close;
 +	}
++	while (pos < size) {
++		ssize_t nr = kernel_read(filp, data + pos, size - pos, &pos);
 +
-+	if (!part_ready && !dir_ready) {
-+		pr_warn("timed out after %ds waiting for ColorOS hybridswap/nandswap\n",
-+			OP13_MAX_WAIT_SECS);
-+		return 0;
-+	}
-+
-+	/* Let init.oplus.nandswap.sh finish its post-boot probe cleanly. */
-+	msleep(2000);
-+
-+	if (op13_sync_init_root()) {
-+		const struct cred *old_cred, *owned_cred;
-+
-+		if (op13_enter_priv_creds(&old_cred, &owned_cred)) {
-+			if (part_enable)
-+				op13_activate_hybridswap();
-+			if (file_enable)
-+				op13_activate_nandswap_file();
-+			op13_exit_priv_creds(old_cred, owned_cred);
++		if (nr <= 0) {
++			err = nr < 0 ? nr : -EIO;
++			break;
 +		}
 +	}
++	if (!err)
++		err = op13_parse_settings(data, size, settings);
++	kvfree(data);
++close:
++	filp_close(filp, NULL);
++	return err;
++}
 +
-+	pr_info("done (part_active=%d, file_active=%d, file_mb=%u, loop=%d)\n",
-+		READ_ONCE(part_active), READ_ONCE(file_active),
-+		READ_ONCE(active_file_mb), READ_ONCE(loop_idx));
++static int op13_activation_thread(void *unused)
++{
++	const struct cred *old_cred = NULL, *owned_cred = NULL;
++	struct op13_settings settings;
++	char *dev_path = NULL;
++	u64 seq;
++	int err;
++
++	mutex_lock(&op13_activation_lock);
++	mutex_lock(&op13_bridge_lock);
++	seq = op13_request_seq;
++	mutex_unlock(&op13_bridge_lock);
++	if (!op13_activation_requested())
++		goto out;
++	/* 只在本次专用 kthread 中解除 fs 共享，绝不改公共 workqueue 的 fs。 */
++	err = unshare_fs_struct();
++	if (err || !op13_sync_init_root()) {
++		pr_err("cannot acquire private init filesystem (%d)\n", err);
++		goto out;
++	}
++	if (!op13_enter_priv_creds(&old_cred, &owned_cred)) {
++		pr_err("privileged credentials unavailable\n");
++		goto out;
++	}
++	err = op13_read_settings(&settings);
++	if (err) {
++		pr_err("cannot parse persistent properties: %d\n", err);
++		goto out;
++	}
++	WRITE_ONCE(coloros_swapsize_gb, settings.swapsize_gb);
++	WRITE_ONCE(coloros_storage_min_gb, settings.storage_min_gb);
++	if (!settings.enabled && !file_mb) {
++		pr_info("ColorOS Settings disabled memory expansion\n");
++		goto out;
++	}
++	mutex_lock(&op13_bridge_lock);
++	dev_path = kstrdup(op13_loop_device, GFP_KERNEL);
++	mutex_unlock(&op13_bridge_lock);
++	if (!dev_path)
++		goto out;
++	if (part_enable && !READ_ONCE(part_active) && op13_activation_requested())
++		op13_activate_hybridswap(dev_path);
++	if (file_enable && !READ_ONCE(file_active) && op13_activation_requested())
++		op13_activate_nandswap_file();
++	mutex_lock(&op13_bridge_lock);
++	if (op13_activation_requested()) {
++		op13_bridge_enabled = READ_ONCE(part_active) || READ_ONCE(file_active);
++		memcomp_writeback_set_enabled(op13_bridge_enabled);
++	}
++	mutex_unlock(&op13_bridge_lock);
++	pr_info("event complete (part=%u MiB, file=%u MiB, settings=%u GiB, reserve=%u GiB)\n",
++		READ_ONCE(active_part_mb), READ_ONCE(active_file_mb),
++		settings.swapsize_gb, settings.storage_min_gb);
++out:
++	kfree(dev_path);
++	op13_exit_priv_creds(old_cred, owned_cred);
++	mutex_lock(&op13_bridge_lock);
++	op13_activating = false;
++	/* 仅补发执行期间到达的新事件，失败本身不会引起重试轮询。 */
++	if (seq != op13_request_seq)
++		op13_request_activation_locked();
++	mutex_unlock(&op13_bridge_lock);
++	mutex_unlock(&op13_activation_lock);
++	return 0;
++}
++
++static void op13_activate_workfn(struct work_struct *work)
++{
++	struct task_struct *tsk;
++
++	tsk = kthread_run(op13_activation_thread, NULL, "op13_activate");
++	if (IS_ERR(tsk)) {
++		mutex_lock(&op13_bridge_lock);
++		op13_activating = false;
++		mutex_unlock(&op13_bridge_lock);
++		pr_err("cannot start activation thread: %ld\n", PTR_ERR(tsk));
++	}
++}
++
++#include "op13_bridge.h"
+diff --git a/mm/op13_bridge.h b/mm/op13_bridge.h
+new file mode 100644
+--- /dev/null
++++ b/mm/op13_bridge.h
+@@ -0,0 +1,402 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _MM_OP13_BRIDGE_H
++#define _MM_OP13_BRIDGE_H
++
++#define OP13_BRIDGE_ATTRIBUTES(X) \
++	X(hybridswap_core_enable, 0644) \
++	X(hybridswap_enable, 0664) \
++	X(hybridswap_loop_device, 0664) \
++	X(hybridswap_zram_increase, 0664) \
++	X(hybridswap_dev_life, 0664) \
++	X(hybridswap_quota_day, 0664) \
++	X(hybridswap_loglevel, 0664) \
++	X(hybridswap_meminfo, 0444) \
++	X(hybridswap_stat_snap, 0444) \
++	X(mm_stat, 0444) \
++	X(comp_algorithm, 0644) \
++	X(disksize, 0644) \
++	X(use_dedup, 0644)
++
++#define OP13_ATTR_ENUM(name, mode) OP13_ATTR_##name,
++enum op13_bridge_attr_id {
++	OP13_BRIDGE_ATTRIBUTES(OP13_ATTR_ENUM)
++	OP13_ATTR_COUNT,
++};
++#undef OP13_ATTR_ENUM
++
++struct op13_bridge_attribute {
++	struct kobj_attribute kattr;
++	enum op13_bridge_attr_id id;
++};
++
++static struct kobject *op13_zram_kobj;
++
++static ssize_t op13_emit_meminfo(char *buf, ssize_t off,
++				 const struct memcomp_bridge_stats *s,
++				 const struct sysinfo *si)
++{
++	u64 total_kb = (u64)si->totalswap << (PAGE_SHIFT - 10);
++	u64 used_kb = (u64)(si->totalswap - si->freeswap) << (PAGE_SHIFT - 10);
++	u64 disk_bytes = READ_ONCE(op13_disksize) ?: s->limit_bytes;
++
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "EST:", total_kb);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "ESU_C:", used_kb);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "ESU_O:", used_kb);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "ZST:", disk_bytes >> 10);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "ZSU_C:", s->compr_data_size >> 10);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "ZSU_O:", s->orig_data_size >> 10);
++	return off;
++}
++
++static ssize_t op13_stats_show(enum op13_bridge_attr_id id, char *buf)
++{
++	struct memcomp_bridge_stats s;
++	struct sysinfo si;
++	u64 used_kb;
++	ssize_t off = 0;
++
++	memcomp_get_bridge_stats(&s);
++	if (id == OP13_ATTR_mm_stat)
++		return sysfs_emit(buf, "%llu %llu %llu %llu %llu %llu 0 0 0\n",
++			s.orig_data_size, s.compr_data_size, s.mem_used_total,
++			s.limit_bytes, s.mem_used_max, s.same_pages);
++	si_swapinfo(&si);
++	if (id == OP13_ATTR_hybridswap_meminfo)
++		return op13_emit_meminfo(buf, 0, &s, &si);
++	used_kb = (u64)(si.totalswap - si.freeswap) << (PAGE_SHIFT - 10);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu\n", "reclaimin_cnt:", s.wb_cnt);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "reclaimin_bytes:", s.wb_bytes >> 10);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "reclaimin_bytes_daily:", s.wb_daily_bytes >> 10);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "reclaimin_pages:", s.wb_pages << (PAGE_SHIFT - 10));
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "zram_stored_pages:", s.orig_data_size >> 10);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "zram_stored_size:", s.compr_data_size >> 10);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "stored_pages:", used_kb);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "stored_size:", used_kb);
++	off += sysfs_emit_at(buf, off, "%-32s %12llu KB\n", "used_swap_pages:", used_kb);
++	return op13_emit_meminfo(buf, off, &s, &si);
++}
++
++static ssize_t op13_sysfs_show(struct kobject *kobj,
++			       struct kobj_attribute *attr, char *buf)
++{
++	struct op13_bridge_attribute *a = container_of(attr, struct op13_bridge_attribute, kattr);
++	bool core = READ_ONCE(op13_core_enabled);
++	bool enabled = core && READ_ONCE(op13_bridge_enabled);
++	bool reclaim = memcomp_writeback_allowed();
++	ssize_t len;
++
++	switch (a->id) {
++	case OP13_ATTR_hybridswap_core_enable:
++		return sysfs_emit(buf, "hybridswap %s reclaim_in %s\n",
++			core ? "enable" : "disable", reclaim ? "enable" : "disable");
++	case OP13_ATTR_hybridswap_enable:
++		return sysfs_emit(buf, "hybridswap %s reclaim_in %s swapd %s\n",
++			enabled ? "enable" : "disable", (enabled && reclaim) ? "enable" : "disable",
++			enabled ? "enable" : "disable");
++	case OP13_ATTR_hybridswap_loop_device:
++		mutex_lock(&op13_bridge_lock);
++		len = sysfs_emit(buf, "%s\n", op13_loop_device);
++		mutex_unlock(&op13_bridge_lock);
++		return len;
++	case OP13_ATTR_hybridswap_zram_increase:
++		return sysfs_emit(buf, "%lu\n", READ_ONCE(op13_zram_increase));
++	case OP13_ATTR_hybridswap_dev_life:
++		return sysfs_emit(buf, "%s\n", memcomp_writeback_get_dev_life() ? "enable" : "disable");
++	case OP13_ATTR_hybridswap_quota_day:
++		return sysfs_emit(buf, "%llu\n", memcomp_writeback_get_quota_day());
++	case OP13_ATTR_hybridswap_loglevel:
++		return sysfs_emit(buf, "%d\n", READ_ONCE(op13_loglevel));
++	case OP13_ATTR_hybridswap_meminfo:
++	case OP13_ATTR_hybridswap_stat_snap:
++	case OP13_ATTR_mm_stat:
++		return op13_stats_show(a->id, buf);
++	case OP13_ATTR_comp_algorithm: {
++		static const char * const names[] = { "zstd", "lz4", "lz4hc" };
++		char current_name[32];
++		unsigned int i;
++
++		memcomp_get_compressor_name(current_name, sizeof(current_name));
++		len = sysfs_emit(buf, "[%s]", current_name);
++		for (i = 0; i < ARRAY_SIZE(names); i++)
++			if (strcmp(names[i], current_name) && crypto_has_acomp(names[i], 0, 0))
++				len += sysfs_emit_at(buf, len, " %s", names[i]);
++		return len + sysfs_emit_at(buf, len, "\n");
++	}
++	case OP13_ATTR_disksize:
++		return sysfs_emit(buf, "%llu\n", READ_ONCE(op13_disksize));
++	case OP13_ATTR_use_dedup:
++		return sysfs_emit(buf, "%u\n", memcomp_get_dedup_enabled());
++	default:
++		return -EINVAL;
++	}
++}
++
++static int op13_bool_value(const char *buf, bool *value)
++{
++	unsigned int val;
++
++	if (kstrtouint(buf, 10, &val) || val > 1)
++		return -EINVAL;
++	*value = val;
++	return 0;
++}
++
++static ssize_t op13_sysfs_store(struct kobject *kobj,
++				struct kobj_attribute *attr,
++				const char *buf, size_t len)
++{
++	struct op13_bridge_attribute *a = container_of(attr, struct op13_bridge_attribute, kattr);
++	bool value;
++	u64 bytes;
++	int number, err = 0;
++	unsigned long increase;
++
++	switch (a->id) {
++	case OP13_ATTR_hybridswap_core_enable:
++	case OP13_ATTR_hybridswap_enable:
++		if (op13_bool_value(buf, &value))
++			return -EINVAL;
++		mutex_lock(&op13_bridge_lock);
++		op13_request_seq++;
++		if (a->id == OP13_ATTR_hybridswap_core_enable)
++			op13_core_enabled = value;
++		else {
++			op13_requested_enabled = value;
++			if (!value)
++				op13_bridge_enabled = false;
++		}
++		memcomp_writeback_set_enabled(op13_core_enabled &&
++			op13_requested_enabled && op13_bridge_enabled);
++		op13_request_activation_locked();
++		mutex_unlock(&op13_bridge_lock);
++		break;
++	case OP13_ATTR_hybridswap_loop_device: {
++		size_t n = len;
++
++		if (n && buf[n - 1] == '\0')
++			n--;
++		if (n && buf[n - 1] == '\n')
++			n--;
++		if (n <= strlen("/dev/block/") || n >= sizeof(op13_loop_device) ||
++		    strncmp(buf, "/dev/block/", strlen("/dev/block/")) || memchr(buf, '\0', n))
++			return -EINVAL;
++		mutex_lock(&op13_bridge_lock);
++		memcpy(op13_loop_device, buf, n);
++		op13_loop_device[n] = '\0';
++		mutex_unlock(&op13_bridge_lock);
++		break;
++	}
++	case OP13_ATTR_hybridswap_zram_increase:
++		err = kstrtoul(buf, 10, &increase);
++		if (!err)
++			WRITE_ONCE(op13_zram_increase, increase);
++		break;
++	case OP13_ATTR_hybridswap_dev_life:
++		err = op13_bool_value(buf, &value);
++		if (!err)
++			memcomp_writeback_set_dev_life(value);
++		break;
++	case OP13_ATTR_hybridswap_quota_day:
++		err = kstrtou64(buf, 10, &bytes);
++		if (!err)
++			memcomp_writeback_set_quota_day(bytes);
++		break;
++	case OP13_ATTR_hybridswap_loglevel:
++		err = kstrtoint(buf, 10, &number);
++		if (!err)
++			WRITE_ONCE(op13_loglevel, number);
++		break;
++	case OP13_ATTR_comp_algorithm: {
++		char name[32], extra;
++
++		if (sscanf(buf, "%31s %c", name, &extra) != 1 || !crypto_has_acomp(name, 0, 0))
++			return -EINVAL;
++		/* 原厂脚本的算法写入仅确认兼容性，保留 memcomp 已选中的压缩器。 */
++		break;
++	}
++	case OP13_ATTR_disksize: {
++		char *end;
++
++		bytes = memparse(buf, &end);
++		if (end == buf || (*end && !(*end == '\n' && !end[1])))
++			return -EINVAL;
++		WRITE_ONCE(op13_disksize, bytes);
++		break;
++	}
++	case OP13_ATTR_use_dedup:
++		err = op13_bool_value(buf, &value);
++		if (!err)
++			memcomp_set_dedup_enabled(value);
++		break;
++	default:
++		return -EINVAL;
++	}
++	return err ? err : len;
++}
++
++#define OP13_ATTR_ENTRY(name, mode) \
++	{ .kattr = __ATTR(name, mode, op13_sysfs_show, \
++			 ((mode) & 0222) ? op13_sysfs_store : NULL), \
++	  .id = OP13_ATTR_##name },
++static struct op13_bridge_attribute op13_bridge_attributes[] = {
++	OP13_BRIDGE_ATTRIBUTES(OP13_ATTR_ENTRY)
++};
++#undef OP13_ATTR_ENTRY
++static struct attribute *op13_sysfs_attrs[OP13_ATTR_COUNT + 1];
++static const struct attribute_group op13_sysfs_group = { .attrs = op13_sysfs_attrs };
++
++static int op13_swappiness_show(struct seq_file *m, void *unused)
++{
++	struct memcomp_swappiness_config c;
++	unsigned long kind = (unsigned long)m->private;
++
++	memcomp_swappiness_get(&c);
++	if (kind == 0)
++		seq_printf(m, "vm_swappiness: %d\ndirect_swappiness: %d\nswapd_swappiness: %d\nkswapd_swappiness: %d\n",
++			c.vm_swappiness, memcomp_dynamic_swappiness(true),
++			c.swapd_swappiness, memcomp_dynamic_swappiness(false));
++	else if (kind == 1)
++		seq_printf(m, "%d %d %d %d\n", c.threshold1_vm_swappiness,
++			c.threshold1_swappiness_size, c.threshold2_vm_swappiness,
++			c.threshold2_swappiness_size);
++	else
++		seq_printf(m, "%d %d\n", c.dyn_direct_swappiness, c.dyn_direct_threshold_mb);
++	return 0;
++}
++
++static int op13_swappiness_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, op13_swappiness_show, pde_data(inode));
++}
++
++static ssize_t op13_swappiness_write(struct file *file, const char __user *buffer,
++				     size_t count, loff_t *pos)
++{
++	unsigned long kind = (unsigned long)pde_data(file_inode(file));
++	size_t len = count;
++	int values[4], err = -EINVAL;
++	unsigned int nr = 0;
++	char *data, *cursor, *token;
++
++	if (!count || count > 128)
++		return -EINVAL;
++	data = memdup_user_nul(buffer, count);
++	if (IS_ERR(data))
++		return PTR_ERR(data);
++	if (data[len - 1] == '\0')
++		len--;
++	if (memchr(data, '\0', len))
++		goto out;
++	cursor = strim(data);
++	if (kind == 0) {
++		token = strsep(&cursor, "=");
++		if (!cursor)
++			goto out;
++		if (!strcmp(token, "vm_swappiness"))
++			values[0] = 0;
++		else if (!strcmp(token, "direct_swappiness"))
++			values[0] = 1;
++		else if (!strcmp(token, "swapd_swappiness"))
++			values[0] = 2;
++		else
++			goto out;
++		if (kstrtoint(cursor, 10, &values[1]))
++			goto out;
++	} else {
++		while ((token = strsep(&cursor, " \t\n"))) {
++			if (!*token)
++				continue;
++			if (nr >= ARRAY_SIZE(values) || kstrtoint(token, 10, &values[nr]))
++				goto out;
++			nr++;
++		}
++		if (nr != (kind == 1 ? 4 : 2))
++			goto out;
++	}
++	err = memcomp_swappiness_set(kind, values);
++out:
++	kfree(data);
++	return err ? err : count;
++}
++
++static const struct proc_ops op13_swappiness_ops = {
++	.proc_open = op13_swappiness_open,
++	.proc_read = seq_read,
++	.proc_write = op13_swappiness_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static int __init op13_proc_init(void)
++{
++	static const char * const names[] = {
++		"swappiness_para", "dynamic_swappiness",
++		"dynamic_direct_swappiness", "swappiness_para",
++	};
++	struct proc_dir_entry *mem, *health, *entries[ARRAY_SIZE(names)];
++	unsigned int i;
++
++	/* 复用 boot 补丁已有的共享目录接口，避免重复注册顶层目录。 */
++	mem = op13_proc_mkdir_shared("oplus_mem");
++	health = op13_proc_mkdir_shared("oplus_healthinfo");
++	if (!mem || !health)
++		return -ENOMEM;
++	for (i = 0; i < ARRAY_SIZE(names); i++) {
++		entries[i] = proc_create_data(names[i], 0666, i == 3 ? health : mem,
++			&op13_swappiness_ops, (void *)(unsigned long)(i == 3 ? 0 : i));
++		if (!entries[i]) {
++			while (i)
++				proc_remove(entries[--i]);
++			return -ENOMEM;
++		}
++	}
 +	return 0;
 +}
 +
 +static int __init op13_autoswap_init(void)
 +{
-+	struct task_struct *tsk;
++	struct kobject *parent, *block;
++	unsigned int i;
++	int err;
 +
-+	if (!enable || (!part_enable && !file_enable))
-+		return 0;
-+
-+	tsk = kthread_run(op13_autoswap_thread, NULL, "op13_autoswap");
-+	if (IS_ERR(tsk))
-+		pr_err("failed to start kthread: %ld\n", PTR_ERR(tsk));
++	parent = op13_block_virtual_parent();
++	if (IS_ERR(parent))
++		return PTR_ERR(parent);
++	if (!parent)
++		return -ENOMEM;
++	op13_zram_kobj = kobject_create_and_add("zram0", parent);
++	kobject_put(parent);
++	if (!op13_zram_kobj)
++		return -ENOMEM;
++	block = op13_block_depr_get();
++	if (!block) {
++		err = -ENOENT;
++		goto put_zram;
++	}
++	for (i = 0; i < ARRAY_SIZE(op13_bridge_attributes); i++)
++		op13_sysfs_attrs[i] = &op13_bridge_attributes[i].kattr.attr;
++	err = sysfs_create_group(op13_zram_kobj, &op13_sysfs_group);
++	if (err)
++		goto put_block;
++	err = sysfs_create_link(block, op13_zram_kobj, "zram0");
++	if (err)
++		goto remove_group;
++	err = op13_proc_init();
++	if (err)
++		goto remove_link;
++	/* 内置桥接持有 zram0 初始引用；其父引用由 kobject 层管理。 */
++	kobject_put(block);
++	pr_info("ColorOS sysfs/proc bridge ready; waiting for enable event\n");
 +	return 0;
++remove_link:
++	sysfs_remove_link(block, "zram0");
++remove_group:
++	sysfs_remove_group(op13_zram_kobj, &op13_sysfs_group);
++put_block:
++	kobject_put(block);
++put_zram:
++	kobject_put(op13_zram_kobj);
++	return err;
 +}
 +late_initcall(op13_autoswap_init);
++#endif /* _MM_OP13_BRIDGE_H */
+diff --git a/mm/op13_properties.h b/mm/op13_properties.h
+new file mode 100644
+--- /dev/null
++++ b/mm/op13_properties.h
+@@ -0,0 +1,177 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _MM_OP13_PROPERTIES_H
++#define _MM_OP13_PROPERTIES_H
++
++#include <linux/errno.h>
++#include <linux/limits.h>
++#include <linux/string.h>
++#include <linux/types.h>
++
++struct op13_settings {
++	bool enabled;
++	unsigned int swapsize_gb;
++	unsigned int storage_min_gb;
++};
++
++struct op13_pb_slice {
++	const u8 *data;
++	size_t len;
++};
++
++/* 最多读取十字节；第十字节只容纳 u64 的最后一位。 */
++static int op13_pb_varint(const u8 **cursor, const u8 *end, u64 *value)
++{
++	unsigned int shift;
++	u64 result = 0;
++
++	for (shift = 0; shift < 70; shift += 7) {
++		u8 byte;
++
++		if (*cursor == end)
++			return -EINVAL;
++		byte = *(*cursor)++;
++		if (shift == 63 && byte > 1)
++			return -EINVAL;
++		result |= (u64)(byte & 0x7f) << shift;
++		if (!(byte & 0x80)) {
++			*value = result;
++			return 0;
++		}
++	}
++	return -EINVAL;
++}
++
++/* 未知的合法 scalar 字段可跳过；group/非法 wire type 直接拒绝。 */
++static int op13_pb_next(const u8 **cursor, const u8 *end,
++			unsigned int *field, unsigned int *wire,
++			struct op13_pb_slice *slice)
++{
++	u64 tag, length;
++	int ret;
++
++	ret = op13_pb_varint(cursor, end, &tag);
++	if (ret || !(tag >> 3) || tag >> 3 > 0x1fffffff)
++		return -EINVAL;
++	*field = tag >> 3;
++	*wire = tag & 7;
++	*slice = (struct op13_pb_slice) { };
++	switch (*wire) {
++	case 0:
++		return op13_pb_varint(cursor, end, &length);
++	case 1:
++		length = 8;
++		break;
++	case 2:
++		ret = op13_pb_varint(cursor, end, &length);
++		if (ret)
++			return ret;
++		break;
++	case 5:
++		length = 4;
++		break;
++	default:
++		return -EINVAL;
++	}
++	if (length > (u64)(end - *cursor))
++		return -EINVAL;
++	slice->data = *cursor;
++	slice->len = length;
++	*cursor += slice->len;
++	return 0;
++}
++
++static bool op13_pb_equal(struct op13_pb_slice s, const char *text)
++{
++	size_t len = strlen(text);
++
++	return s.len == len && (!len || !memcmp(s.data, text, len));
++}
++
++static int op13_pb_uint(struct op13_pb_slice s, unsigned int *out)
++{
++	unsigned int value = 0;
++	size_t i;
++
++	if (!s.len)
++		return -EINVAL;
++	for (i = 0; i < s.len; i++) {
++		unsigned int digit = s.data[i] - '0';
++
++		if (digit > 9 || value > (UINT_MAX - digit) / 10)
++			return -EINVAL;
++		value = value * 10 + digit;
++	}
++	*out = value;
++	return 0;
++}
++
++static int op13_pb_swapsize(struct op13_pb_slice s, unsigned int *out)
++{
++	unsigned int gb;
++
++	if (op13_pb_uint(s, &gb) || gb > 64)
++		return -EINVAL;
++	*out = gb;
++	return 0;
++}
++
++static int op13_parse_settings(const u8 *data, size_t len,
++			       struct op13_settings *settings)
++{
++	struct op13_pb_slice en = { }, size = { }, curr = { }, min = { };
++	const u8 *p = data, *end;
++
++	*settings = (struct op13_settings) {
++		.enabled = true, .storage_min_gb = 19,
++	};
++	if (!len)
++		return -ENODATA;
++	end = data + len;
++	while (p < end) {
++		struct op13_pb_slice record, name = { }, value = { };
++		unsigned int field, wire;
++		const u8 *q, *record_end;
++
++		if (op13_pb_next(&p, end, &field, &wire, &record))
++			return -EINVAL;
++		if (field != 1 || wire != 2)
++			continue;
++		q = record.data;
++		record_end = q + record.len;
++		while (q < record_end) {
++			struct op13_pb_slice s;
++
++			if (op13_pb_next(&q, record_end, &field, &wire, &s))
++				return -EINVAL;
++			if (wire == 2 && field == 1)
++				name = s;
++			else if (wire == 2 && field == 2)
++				value = s;
++		}
++		/* 保留切片到遍历结束，重复键严格取最后一条再校验。 */
++		if (op13_pb_equal(name, "persist.sys.oplus.nandswap"))
++			en = value;
++		else if (op13_pb_equal(name, "persist.sys.oplus.nandswap.swapsize"))
++			size = value;
++		else if (op13_pb_equal(name, "persist.sys.oplus.nandswap.swapsize.curr"))
++			curr = value;
++		else if (op13_pb_equal(name, "persist.sys.oplus.nandswap.storage.min"))
++			min = value;
++	}
++	if (en.data) {
++		if (op13_pb_equal(en, "false"))
++			settings->enabled = false;
++		else if (!op13_pb_equal(en, "true"))
++			return -EINVAL;
++	}
++	if ((size.data || curr.data) &&
++	    (op13_pb_swapsize(size, &settings->swapsize_gb) ||
++	     (!settings->swapsize_gb && curr.data)) &&
++	    op13_pb_swapsize(curr, &settings->swapsize_gb))
++		return -EINVAL;
++	if (min.data && (op13_pb_uint(min, &settings->storage_min_gb) ||
++			settings->storage_min_gb > UINT_MAX / 1024))
++		return -EINVAL;
++	return 0;
++}
++#endif /* _MM_OP13_PROPERTIES_H */
 diff --git a/mm/swapfile.c b/mm/swapfile.c
-index 1f607f6f0..21766ef79 100644
 --- a/mm/swapfile.c
 +++ b/mm/swapfile.c
 @@ -43,6 +43,7 @@
@@ -888,7 +1930,7 @@ index 1f607f6f0..21766ef79 100644
  
  #include <asm/tlbflush.h>
  #include <linux/leafops.h>
-@@ -3734,7 +3735,7 @@ static int setup_swap_clusters_info(struct swap_info_struct *si,
+@@ -3734,7 +3735,7 @@
  	return err;
  }
  
@@ -897,7 +1939,7 @@ index 1f607f6f0..21766ef79 100644
  {
  	struct swap_info_struct *si;
  	struct file *swap_file = NULL;
-@@ -3768,7 +3769,6 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
+@@ -3768,7 +3769,6 @@
  	INIT_WORK(&si->discard_work, swap_discard_work);
  	INIT_WORK(&si->reclaim_work, swap_reclaim_work);
  
@@ -905,7 +1947,7 @@ index 1f607f6f0..21766ef79 100644
  	swap_file = file_open_name(name, O_RDWR | O_LARGEFILE | O_EXCL, 0);
  	if (IS_ERR(swap_file)) {
  		error = PTR_ERR(swap_file);
-@@ -3982,6 +3982,20 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
+@@ -3982,6 +3982,20 @@
  	return error;
  }
  
