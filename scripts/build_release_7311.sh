@@ -38,7 +38,7 @@ for repo in mods8750 msm8750 hmbird; do
         exit 1
     }
 done
-for patch in memcomp-swap fq-guard autoswap autofdo ptshare hans oryon-tune sched; do
+for patch in boot ramoops-dt memcomp-swap mthp-64k modload-order fq-guard autoswap autofdo ptshare hans oryon-tune sched; do
     git -C "$C" apply --reverse --check "$ROOT/scripts/ack-7311-op13-$patch.patch" || {
         echo "build_release_7311: check the prepared GKI tree ($patch)" >&2
         exit 1
@@ -70,7 +70,13 @@ check_release_config() {
                PTSHARE PER_VMA_LOCK SPLIT_PTE_PTLOCKS AUTOFDO_CLANG SCHED_BORE \
                SCHED_CLASS_EXT ANDROID_BINDER_IPC_RUST ANDROID_VENDOR_HOOKS \
                ANDROID_VENDOR_OEM_DATA CGROUP_FREEZER CFS_BANDWIDTH NETFILTER IPV6 \
-               DEBUG_INFO_BTF_MODULES MODULE_SIG MODVERSIONS; do
+               PREEMPT_LAZY RCU_LAZY RCU_NOCB_CPU RCU_NOCB_CPU_DEFAULT_ALL WQ_POWER_EFFICIENT_DEFAULT \
+               KFENCE KFENCE_DEFERRABLE TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE \
+               PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG PSTORE_COMPRESS \
+               DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES MODULE_ALLOW_BTF_MISMATCH \
+               TRACING FTRACE KPROBES BPF_EVENTS MQ_IOSCHED_DEADLINE BLK_CGROUP \
+               BLK_DEV_LOOP BLK_DEV_DM BLK_DEV_SD MODULE_SIG MODVERSIONS \
+               MQ_IOSCHED_KYBER BLK_DEV_ZONED BLK_DEV_PMEM BLK_DEV_UBLK; do
         grep -qx "CONFIG_$opt=y" "$O/.config" || {
             echo "build_release_7311: need CONFIG_$opt=y" >&2
             exit 1
@@ -78,6 +84,14 @@ check_release_config() {
     done
     grep -qx 'CONFIG_FUNCTION_ALIGNMENT=16' "$O/.config" || {
         echo 'build_release_7311: need CONFIG_FUNCTION_ALIGNMENT=16' >&2
+        exit 1
+    }
+    grep -qx 'CONFIG_KFENCE_SAMPLE_INTERVAL=500' "$O/.config" || {
+        echo 'build_release_7311: need CONFIG_KFENCE_SAMPLE_INTERVAL=500' >&2
+        exit 1
+    }
+    grep -qx 'CONFIG_KFENCE_NUM_OBJECTS=63' "$O/.config" || {
+        echo 'build_release_7311: need CONFIG_KFENCE_NUM_OBJECTS=63' >&2
         exit 1
     }
     grep -qx 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"' "$O/.config" || {
@@ -92,7 +106,10 @@ check_release_config() {
         echo 'build_release_7311: need CONFIG_DEFAULT_NET_SCH="fq"' >&2
         exit 1
     }
-    for off in HUGETLB_PAGE ZRAM ZSWAP ARM64_SVE ARM64_SME ARM_SPE_PMU; do
+    for off in HUGETLB_PAGE ZRAM ZSWAP ARM64_SVE ARM64_SME ARM_SPE_PMU \
+               PREEMPT RCU_LAZY_DEFAULT_OFF SCHED_SMT SCHED_PROXY_EXEC \
+               IOSCHED_BFQ BLK_DEBUG_FS BLK_WBT BLK_CGROUP_IOCOST F2FS_IOSTAT \
+               SLUB_DEBUG MEM_ALLOC_PROFILING DEBUG_MEMORY_INIT RCU_TRACE KUNIT DAMON; do
         if grep -Eq "^CONFIG_$off=[ym]$" "$O/.config"; then
             echo "build_release_7311: CONFIG_$off must be disabled" >&2
             exit 1
@@ -103,8 +120,9 @@ check_release_config() {
 # 1. Build 7.3.11-bushi.love GKI Image + signed modules
 GKI_STAGE=$ROOT/out/modules-7311-release
 GKI_CMDLINE=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$C/arch/arm64/configs/gki_defconfig")
-# Disable SLUB_DEBUG (never enabled at runtime) and MEM_ALLOC_PROFILING (off by default)
-# to remove slab debug and allocation-profiling overhead from hot paths (palazik a4e2a43e2976 / walunt236).
+# Use lazy preemption, batched RCU callbacks and deferrable KFENCE sampling.
+# Keep the GKI/device block features present in gki_defconfig and port/soc-kc.config.
+# Trim optional block/debug overhead while retaining tracing, BTF and module ABI support.
 "$C/scripts/config" --file "$O/.config" \
     --set-str LOCALVERSION "-bushi.love" \
     -d LOCALVERSION_AUTO \
@@ -120,7 +138,18 @@ GKI_CMDLINE=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$C/arch/arm64/configs/g
     -e NET_SCH_FQ_GUARD \
     -e SCHED_BORE -e SCHED_CLASS_EXT -e AUTOFDO_CLANG \
     -d HUGETLBFS -e PTSHARE \
-    -d SLUB_DEBUG -d MEM_ALLOC_PROFILING \
+    -e EXPERT -d PREEMPT -e PREEMPT_LAZY -d SCHED_SMT -d SCHED_PROXY_EXEC \
+    -e RCU_EXPERT -e RCU_NOCB_CPU -e RCU_NOCB_CPU_DEFAULT_ALL -e RCU_LAZY -d RCU_LAZY_DEFAULT_OFF \
+    -e WQ_POWER_EFFICIENT_DEFAULT \
+    -e KFENCE -e KFENCE_DEFERRABLE --set-val KFENCE_SAMPLE_INTERVAL 500 --set-val KFENCE_NUM_OBJECTS 63 \
+    -e TRANSPARENT_HUGEPAGE -e TRANSPARENT_HUGEPAGE_MADVISE \
+    -e PSTORE -e PSTORE_RAM -e PSTORE_CONSOLE -e PSTORE_PMSG -e PSTORE_COMPRESS \
+    -d IOSCHED_BFQ -d BLK_DEBUG_FS -d BLK_WBT -d BLK_CGROUP_IOCOST -d F2FS_IOSTAT \
+    -d SLUB_DEBUG -d MEM_ALLOC_PROFILING -d DEBUG_MEMORY_INIT -d RCU_TRACE -d KUNIT -d DAMON \
+    -e DEBUG_INFO_BTF -e DEBUG_INFO_BTF_MODULES -e MODULE_ALLOW_BTF_MISMATCH \
+    -e TRACING -e FTRACE -e KPROBES -e BPF_EVENTS -e MQ_IOSCHED_DEADLINE -e BLK_CGROUP \
+    -e BLK_DEV_LOOP -e BLK_DEV_DM -e BLK_DEV_SD -e MODVERSIONS -e MODULE_SIG \
+    -e MQ_IOSCHED_KYBER -e BLK_DEV_ZONED -e BLK_DEV_PMEM -e BLK_DEV_UBLK \
     --set-str INITRAMFS_SOURCE "" \
     --set-str CMDLINE "$GKI_CMDLINE"
 "${KMAKE[@]}" olddefconfig > /dev/null
@@ -144,7 +173,7 @@ AUDCAM_WORK=$(sed -n 's/^Audcam work: //p' "$ROOT/out/release-audcam.log" | tail
 MOD_SRC=$AUDCAM_WORK/stage/lib/modules/$REL
 
 # 3. Build helpers & stage module layer
-PROD_CMDLINE="op13_modload_tolerate=1 driver_async_probe=synaptics_tcm_spi,synaptics_tcm_hbp oplus_bsp_synaptics_tcm2.async_probe=1 msm_drm.k618_bl_level=1433 printk.devkmsg=on log_buf_len=16M sysctl.kernel.panic_on_oops=0 panic=5 android_arch_task_struct_size=512 sched_proxy_exec=0 erofs.reserved_pages=64 restrict_cma_redirect=false sysctl.kernel.sched_util_clamp_min_rt_default=0 fw_devlink=on"
+PROD_CMDLINE="op13_modload_tolerate=1 driver_async_probe=synaptics_tcm_spi,synaptics_tcm_hbp oplus_bsp_synaptics_tcm2.async_probe=1 msm_drm.k618_bl_level=1433 printk.devkmsg=on log_buf_len=16M sysctl.kernel.panic_on_oops=0 panic=5 android_arch_task_struct_size=512 erofs.reserved_pages=64 restrict_cma_redirect=false sysctl.kernel.sched_util_clamp_min_rt_default=0 fw_devlink=on"
 
 rm -rf "$B" && mkdir -p "$T/rd/lib/modules" "$T/mods/lib/modules/$REL/kernel" "$B/helpers" "$B/tango32"
 cp "$ROOT/modules/k618_load.c" "$B/helpers/"

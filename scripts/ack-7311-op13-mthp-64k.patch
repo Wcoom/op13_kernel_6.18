@@ -1,0 +1,44 @@
+Subject: [PATCH] mm: 默认对 MADV_HUGEPAGE 匿名映射启用 64 KiB mTHP
+
+diff --git a/mm/huge_memory.c b/mm/huge_memory.c
+index fe86e7cd1..ed74b6112 100644
+--- a/mm/huge_memory.c
++++ b/mm/huge_memory.c
+@@ -42,6 +42,7 @@
+ #include <linux/pgalloc_tag.h>
+ #include <linux/pagewalk.h>
+ #include <linux/cleanup.h>
++#include <linux/sizes.h>
+ #ifdef CONFIG_MEMCOMP
+ #include <linux/memcomp.h>
+ #endif
+@@ -986,14 +987,6 @@ static int __init hugepage_init_sysfs(struct kobject **hugepage_kobj)
+ 	unsigned long orders;
+ 	int order;
+ 
+-	/*
+-	 * Default to setting PMD-sized THP to inherit the global setting and
+-	 * disable all other sizes. powerpc's PMD_ORDER isn't a compile-time
+-	 * constant so we have to do this here.
+-	 */
+-	if (!anon_orders_configured)
+-		huge_anon_orders_inherit = BIT(PMD_ORDER);
+-
+ 	*hugepage_kobj = kobject_create_and_add("transparent_hugepage", mm_kobj);
+ 	if (unlikely(!*hugepage_kobj)) {
+ 		pr_err("failed to create transparent hugepage kobject\n");
+@@ -1112,6 +1105,14 @@ static int __init hugepage_init(void)
+ 	 */
+ 	MAYBE_BUILD_BUG_ON(HPAGE_PMD_ORDER > MAX_PAGE_ORDER);
+ 
++	/* PMD_ORDER 在部分架构上运行时确定，无 sysfs 时也要初始化。 */
++	if (!anon_orders_configured) {
++		const int order = ilog2(SZ_64K / PAGE_SIZE);
++
++		huge_anon_orders_inherit = BIT(PMD_ORDER);
++		huge_anon_orders_madvise = THP_ORDERS_ALL_ANON & BIT(order);
++	}
++
+ 	err = hugepage_init_sysfs(&hugepage_kobj);
+ 	if (err)
+ 		goto err_sysfs;

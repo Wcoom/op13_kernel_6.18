@@ -10,7 +10,23 @@ diff --git a/kernel/module/main.c b/kernel/module/main.c
  #include <linux/kernel.h>
  #include <linux/kernel_read_file.h>
  #include <linux/kstrtox.h>
-@@ -3442,6 +3444,31 @@ static int unknown_module_param_cb(char *param, char *val, const char *modname,
+@@ -2200,8 +2202,13 @@
+ 	}
+ 
+ 	if (shdr->sh_size != sizeof(struct module)) {
+-		pr_err("module %s: .gnu.linkonce.this_module section size must match the kernel's built struct module size at run time\n",
+-		       info->name ?: "(missing .modinfo section or name field)");
++		static atomic_t op13_foreign_modules;
++		int n = atomic_inc_return(&op13_foreign_modules);
++
++		if (n <= 20 || !(n % 500))
++			pr_err("module %s: .gnu.linkonce.this_module section size must match the kernel's built struct module size at run time (%d so far%s)\n",
++			       info->name ?: "(missing .modinfo section or name field)", n,
++			       n == 20 ? ", next ones counted only" : "");
+ 		return -ENOEXEC;
+ 	}
+ 
+@@ -3437,6 +3444,31 @@
  	return 0;
  }
  
@@ -42,10 +58,11 @@ diff --git a/kernel/module/main.c b/kernel/module/main.c
  /* Module within temporary copy, this doesn't do any allocation  */
  static int early_mod_check(struct load_info *info, int flags)
  {
-@@ -3456,6 +3483,19 @@ static int early_mod_check(struct load_info *info, int flags)
+@@ -3450,6 +3482,19 @@
+ 		pr_err("Module %s is blacklisted\n", info->name);
  		return -EPERM;
  	}
- 
++
 +	/*
 +	 * Reject second-stage duplicates after signature, ELF and blacklist
 +	 * checks. Keep the patient wait and the later checks against mod->name
@@ -58,14 +75,17 @@ diff --git a/kernel/module/main.c b/kernel/module/main.c
 +		return err;
 +	if (module_builtin_registered(info->name))
 +		return -EEXIST;
-+
+ 
  	err = rewrite_section_headers(info, flags);
  	if (err)
- 		return err;
-@@ -3701,15 +3741,38 @@ static int load_module(struct load_info *info, const char __user *uargs,
- static bool op13_modload_tolerate;
- core_param(op13_modload_tolerate, op13_modload_tolerate, bool, 0644);
+@@ -3692,6 +3737,46 @@
+ 	return err;
+ }
  
++/* op13: op13_modload_tolerate=1 -- log failed module load and return 0 for bring-up */
++static bool op13_modload_tolerate;
++core_param(op13_modload_tolerate, op13_modload_tolerate, bool, 0644);
++
 +/*
 + * Keep stock bring-up tolerance. Only the ramdisk batch helper needs
 + * strict results here, after finit_module callers share the load result.
@@ -84,20 +104,42 @@ diff --git a/kernel/module/main.c b/kernel/module/main.c
 +	return !IS_ERR(path) && !strcmp(path, helper);
 +}
 +
- static int op13_tolerate(int err, struct file *file)
- {
- 	if (err >= 0 || err == -EEXIST || !op13_modload_tolerate)
- 		return err;
++static int op13_tolerate(int err, struct file *file)
++{
++	if (err >= 0 || err == -EEXIST || !op13_modload_tolerate)
++		return err;
 +	if (file && op13_is_batch_helper()) {
 +		if (err != -ENOEXEC)
 +			pr_err("op13: %pD did not load (%d), caller k618_umh\n", file, err);
 +		return err;
 +	}
- 	if (err == -ENOEXEC)
- 		return 0;
- 	if (file)
- 		pr_emerg("op13: %pD did not load (%d), answered as loaded\n", file, err);
- 	else
- 		pr_emerg("op13: init_module did not load (%d), answered as loaded\n", err);
- 	return 0;
++	if (err == -ENOEXEC)
++		return 0;
++	if (file)
++		pr_emerg("op13: %pD did not load (%d), answered as loaded\n", file, err);
++	else
++		pr_emerg("op13: init_module did not load (%d), answered as loaded\n", err);
++	return 0;
++}
++
+ SYSCALL_DEFINE3(init_module, void __user *, umod,
+ 		unsigned long, len, const char __user *, uargs)
+ {
+@@ -3712,7 +3797,7 @@
+ 		return err;
+ 	}
+ 
+-	return load_module(&info, uargs, 0);
++	return op13_tolerate(load_module(&info, uargs, 0), NULL);
  }
+ 
+ struct idempotent {
+@@ -3873,7 +3958,7 @@
+ 	CLASS(fd, f)(fd);
+ 	if (fd_empty(f))
+ 		return -EBADF;
+-	return idempotent_init_module(fd_file(f), uargs, flags);
++	return op13_tolerate(idempotent_init_module(fd_file(f), uargs, flags), fd_file(f));
+ }
+ 
+ /* Keep in sync with MODULE_FLAGS_BUF_SIZE !!! */

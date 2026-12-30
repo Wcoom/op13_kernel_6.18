@@ -21,11 +21,13 @@ git -C "$DEST" switch -c op13-7.3.11
 
 PATCHES=(
     ack-7311-op13-boot.patch
+    ack-7311-op13-ramoops-dt.patch
     ack-7311-op13-nvmem.patch
     ack-7311-op13-ucsi.patch
     ack-7311-op13-memcomp.patch
     ack-7311-op13-memcomp-fix.patch
     ack-7311-op13-memcomp-swap.patch
+    ack-7311-op13-mthp-64k.patch
     ack-7311-op13-rust-binder.patch
     ack-7311-op13-bore.patch
     ack-7311-op13-f2fs-ptshare.patch
@@ -50,7 +52,7 @@ fi
 
 for p in "${PATCHES[@]}"; do
     echo "prepare_op13_gki_7311: applying scripts/$p"
-    git -C "$DEST" apply "$ROOT/scripts/$p"
+    git -C "$DEST" apply --verbose "$ROOT/scripts/$p"
 done
 
 echo "prepare_op13_gki_7311: ready -> $DEST"

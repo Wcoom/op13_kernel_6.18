@@ -1,0 +1,103 @@
+Subject: [PATCH] pstore: 原生支持 OP13 动态保留区和崩溃记录
+
+diff --git a/fs/pstore/ram.c b/fs/pstore/ram.c
+index d07c91e59..a654f8ec8 100644
+--- a/fs/pstore/ram.c
++++ b/fs/pstore/ram.c
+@@ -21,6 +21,8 @@
+ #include <linux/compiler.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/sizes.h>
+ #include <linux/mm.h>
+ 
+ #include "internal.h"
+@@ -668,6 +670,7 @@ static int ramoops_parse_dt(struct platform_device *pdev,
+ {
+ 	struct device_node *of_node = pdev->dev.of_node;
+ 	struct device_node *parent_node;
++	bool no_map = false;
+ 	struct resource *res;
+ 	u32 value;
+ 	int ret;
+@@ -675,14 +678,27 @@ static int ramoops_parse_dt(struct platform_device *pdev,
+ 	dev_dbg(&pdev->dev, "using Device Tree\n");
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+-	if (!res) {
+-		dev_err(&pdev->dev,
+-			"failed to locate DT /reserved-memory resource\n");
+-		return -EINVAL;
++	if (res) {
++		pdata->mem_size = resource_size(res);
++		pdata->mem_address = res->start;
++	} else {
++		struct device_node *node;
++		struct reserved_mem *rmem;
++
++		node = of_parse_phandle(of_node, "memory-region", 0);
++		if (!node)
++			return -ENODEV;
++
++		no_map = of_property_read_bool(node, "no-map");
++		rmem = of_reserved_mem_lookup(node);
++		of_node_put(node);
++		if (!rmem)
++			return -EINVAL;
++
++		pdata->mem_size = rmem->size;
++		pdata->mem_address = rmem->base;
+ 	}
+ 
+-	pdata->mem_size = resource_size(res);
+-	pdata->mem_address = res->start;
+ 	/*
+ 	 * Setting "unbuffered" is deprecated and will be ignored if
+ 	 * "mem_type" is also specified.
+@@ -716,6 +732,20 @@ static int ramoops_parse_dt(struct platform_device *pdev,
+ 
+ #undef parse_u32
+ 
++	if (of_device_is_compatible(of_node, "qcom,ramoops")) {
++		/* no-map 仍可能有 struct page，两条映射路径都使用 Normal NC。 */
++		if (no_map || !pfn_valid(PHYS_PFN(pdata->mem_address)))
++			pdata->mem_type = 0;
++
++		/* 原厂布局占满保留区，从 pmsg 腾出空间存放崩溃记录。 */
++		if (!pdata->record_size && pdata->pmsg_size >= SZ_2M &&
++		    pdata->console_size + pdata->pmsg_size == pdata->mem_size) {
++			pdata->pmsg_size = SZ_1M;
++			pdata->record_size = SZ_256K;
++			pdata->max_reason = KMSG_DUMP_OOPS;
++		}
++	}
++
+ 	/*
+ 	 * Some old Chromebooks relied on the kernel setting the
+ 	 * console_size and pmsg_size to the record size since that's
+@@ -749,11 +779,15 @@ static int ramoops_probe(struct platform_device *pdev)
+ 	phys_addr_t paddr;
+ 	int err = -EINVAL;
+ 
++	/* 即使 DT 设备先探测，也让命令行指定的区域优先。 */
++	if (dummy && pdev != dummy)
++		return -ENODEV;
++
+ 	/*
+ 	 * Only a single ramoops area allowed at a time, so fail extra
+ 	 * probes.
+ 	 */
+-	if (cxt->max_dump_cnt) {
++	if (cxt->max_dump_cnt || cxt->cprz || cxt->mprz || cxt->fprzs) {
+ 		pr_err("already initialized\n");
+ 		goto fail_out;
+ 	}
+@@ -921,6 +955,7 @@ static void ramoops_remove(struct platform_device *pdev)
+ 
+ static const struct of_device_id dt_match[] = {
+ 	{ .compatible = "ramoops" },
++	{ .compatible = "qcom,ramoops" },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, dt_match);
