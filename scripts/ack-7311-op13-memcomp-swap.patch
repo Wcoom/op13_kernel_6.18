@@ -80,7 +80,7 @@ index a8d84ee55..b795f0a5b 100644
  	  If unsure, say N.
  
 diff --git a/mm/memcomp.c b/mm/memcomp.c
-index b4468d25c..a9317ee51 100644
+index b4468d25c..5e1ee3d98 100644
 --- a/mm/memcomp.c
 +++ b/mm/memcomp.c
 @@ -55,6 +55,7 @@
@@ -237,7 +237,7 @@ index b4468d25c..a9317ee51 100644
  
  /* Caller holds the token lock. */
  
-@@ -935,6 +1024,20 @@ static unsigned int memcomp_pool_huge_class_size(void)
+@@ -935,6 +1024,25 @@ static unsigned int memcomp_pool_huge_class_size(void)
  
  #endif
  
@@ -246,6 +246,11 @@ index b4468d25c..a9317ee51 100644
 +	unsigned long freed = 0;
 +	int i;
 +
++#ifdef CONFIG_OP13_AUTOSWAP
++	/* kswapd may have waited for an in-flight batch across the pause. */
++	if (memcomp_get_swapd_pause())
++		return 0;
++#endif
 +	if (!memcomp_is_enabled())
 +		return 0;
 +
@@ -258,7 +263,7 @@ index b4468d25c..a9317ee51 100644
  static u8 memcomp_select_pool_idx(void)
  {
  	return raw_smp_processor_id() % memcomp_nr_pools;
-@@ -981,6 +1084,606 @@ void memcomp_count_normal_swap_fallback(void)
+@@ -981,6 +1089,606 @@ void memcomp_count_normal_swap_fallback(void)
  }
  #endif
  
@@ -801,7 +806,7 @@ index b4468d25c..a9317ee51 100644
 +{
 +	/* A scope lives for one shrink_node call; budget bounds its I/O. */
 +#ifdef CONFIG_OP13_AUTOSWAP
-+	if (!memcomp_writeback_allowed())
++	if (memcomp_get_swapd_pause() || !memcomp_writeback_allowed())
 +		return false;
 +#endif
 +	return memcomp_writeback_scope_active(nid) &&
@@ -865,7 +870,7 @@ index b4468d25c..a9317ee51 100644
  static bool memcomp_can_retry_alloc(void)
  {
  	/* PF_MEMALLOC prevents recursive reclaim and permits net progress. */
-@@ -2492,6 +3195,452 @@ memcomp_store_precomp(const struct memcomp_store_ctx *store,
+@@ -2492,6 +3200,474 @@ memcomp_store_precomp(const struct memcomp_store_ctx *store,
   * on each, NULL to have them looked up here.
   */
  
@@ -1042,6 +1047,18 @@ index b4468d25c..a9317ee51 100644
 +	return ret;
 +}
 +
++static void memcomp_writeback_queue_drain(void)
++{
++#ifdef CONFIG_OP13_AUTOSWAP
++	guard(spinlock_irqsave)(&memcomp_bridge_wb_lock);
++	if (memcomp_get_swapd_pause())
++		return;
++#endif
++	queue_delayed_work(system_power_efficient_wq,
++			   &memcomp_writeback_drain_work,
++			   MEMCOMP_WRITEBACK_DRAIN_DELAY);
++}
++
 +static void memcomp_writeback_drain_schedule(int nid)
 +{
 +	struct memcomp_lru *lru;
@@ -1067,9 +1084,7 @@ index b4468d25c..a9317ee51 100644
 +		if (!READ_ONCE(memcomp_writeback_defrag_armed) &&
 +		    memcomp_writeback_defrag_due()) {
 +			WRITE_ONCE(memcomp_writeback_defrag_armed, true);
-+			queue_delayed_work(system_power_efficient_wq,
-+					   &memcomp_writeback_drain_work,
-+					   MEMCOMP_WRITEBACK_DRAIN_DELAY);
++			memcomp_writeback_queue_drain();
 +		}
 +		return;
 +	}
@@ -1080,13 +1095,14 @@ index b4468d25c..a9317ee51 100644
 +	if (quota > READ_ONCE(memcomp_writeback_carry[nid]))
 +		WRITE_ONCE(memcomp_writeback_carry[nid], quota);
 +
-+	queue_delayed_work(system_power_efficient_wq,
-+			   &memcomp_writeback_drain_work,
-+			   MEMCOMP_WRITEBACK_DRAIN_DELAY);
++	memcomp_writeback_queue_drain();
 +}
 +
 +static void memcomp_writeback_drain_worker(struct work_struct *work)
 +{
++#ifdef CONFIG_OP13_AUTOSWAP
++	int swapd_seq = atomic_read(&memcomp_bridge_swapd_seq);
++#endif
 +	unsigned int noreclaim_flag;
 +	bool more = false;
 +	int nid;
@@ -1094,7 +1110,7 @@ index b4468d25c..a9317ee51 100644
 +	(void)work;
 +
 +#ifdef CONFIG_OP13_AUTOSWAP
-+	if (!memcomp_writeback_allowed())
++	if (memcomp_get_swapd_pause() || !memcomp_writeback_allowed())
 +		return;
 +#endif
 +	if (!memcomp_is_enabled() || !total_swap_pages)
@@ -1137,6 +1153,15 @@ index b4468d25c..a9317ee51 100644
 +		mutex_unlock(&memcomp_writeback_lock);
 +		memalloc_noreclaim_restore(noreclaim_flag);
 +
++#ifdef CONFIG_OP13_AUTOSWAP
++		/* A paused flush can report -EDQUOT even after a quick resume. */
++		if (swapd_seq != atomic_read(&memcomp_bridge_swapd_seq)) {
++			quota = READ_ONCE(memcomp_writeback_carry[nid]);
++			WRITE_ONCE(memcomp_writeback_carry[nid],
++				   quota - min(scanned, quota));
++			return;
++		}
++#endif
 +		if (freed)
 +			memcomp_pool_compact();
 +
@@ -1154,9 +1179,7 @@ index b4468d25c..a9317ee51 100644
 +	if (memcomp_writeback_defrag_pass())
 +		more = true;
 +	if (more)
-+		queue_delayed_work(system_power_efficient_wq,
-+				   &memcomp_writeback_drain_work,
-+				   MEMCOMP_WRITEBACK_DRAIN_DELAY);
++		memcomp_writeback_queue_drain();
 +}
 +
 +struct memcomp_swapoff_ops {
@@ -1305,6 +1328,10 @@ index b4468d25c..a9317ee51 100644
 +{
 +	if (!READ_ONCE(memcomp_writeback_defrag_armed))
 +		return false;
++#ifdef CONFIG_OP13_AUTOSWAP
++	if (memcomp_get_swapd_pause())
++		return false;
++#endif
 +	if (!memcomp_writeback_defrag_due() ||
 +	    !mc16_defrag_scan(&memcomp_writeback_defrag_index,
 +			      &memcomp_defrag_ops)) {
@@ -1318,7 +1345,7 @@ index b4468d25c..a9317ee51 100644
  /*
   * Core load - decompress one page from @entry into @dst.  Sleeps on the
   * token lock and possibly swap IO; never called under the PTE lock.
-@@ -2501,23 +3650,105 @@ memcomp_store_precomp(const struct memcomp_store_ctx *store,
+@@ -2501,23 +3677,105 @@ memcomp_store_precomp(const struct memcomp_store_ctx *store,
  #include "memcomp/consumers.h"
  #include "memcomp/recomp.h"
  
@@ -1437,7 +1464,7 @@ index b4468d25c..a9317ee51 100644
  
  unsigned int memcomp_pte_batch(pte_t *start_pte, unsigned int max_nr)
  {
-@@ -3221,6 +4452,19 @@ static void memcomp_destroy_decomp_ctxs(void)
+@@ -3221,6 +4479,19 @@ static void memcomp_destroy_decomp_ctxs(void)
  	}
  }
  
@@ -1457,7 +1484,7 @@ index b4468d25c..a9317ee51 100644
  /* Set everything up for memcomp_compressor and enable memcomp. */
  static int memcomp_start(void)
  {
-@@ -3239,6 +4483,16 @@ static int memcomp_start(void)
+@@ -3239,6 +4510,16 @@ static int memcomp_start(void)
  		spin_lock_init(&memcomp_lrus[i].lock);
  		INIT_LIST_HEAD(&memcomp_lrus[i].entries);
  		atomic_long_set(&memcomp_lrus[i].nr_entries, 0);
@@ -1474,7 +1501,7 @@ index b4468d25c..a9317ee51 100644
  	}
  
  	for (i = 0; i < MEMCOMP_NR_LOCKS; i++)
-@@ -3354,9 +4608,22 @@ static int memcomp_start(void)
+@@ -3354,9 +4635,22 @@ static int memcomp_start(void)
  		goto err_decomp;
  	}
  
@@ -1497,7 +1524,7 @@ index b4468d25c..a9317ee51 100644
  	if (memcomp_meta_shrinker) {
  		memcomp_meta_shrinker->count_objects = mc16_meta_shrinker_count;
  		memcomp_meta_shrinker->scan_objects = mc16_meta_shrinker_scan;
-@@ -3376,6 +4643,10 @@ static int memcomp_start(void)
+@@ -3376,6 +4670,10 @@ static int memcomp_start(void)
  
  	return 0;
  
@@ -1508,7 +1535,7 @@ index b4468d25c..a9317ee51 100644
  err_decomp:
  	memcomp_destroy_decomp_ctxs();
  err_comp:
-@@ -3843,6 +5114,47 @@ static ssize_t placement_events_show(struct kobject *kobj,
+@@ -3843,6 +5141,47 @@ static ssize_t placement_events_show(struct kobject *kobj,
   * maps to exactly one entry and frees with it - so what remains here is
   * the writeback control loop and its outcomes.
   */
@@ -1556,7 +1583,7 @@ index b4468d25c..a9317ee51 100644
  #endif
  
  #ifdef CONFIG_MEMCOMP_DEBUG_STATS
-@@ -4153,6 +5465,8 @@ static struct kobj_attribute compressor_attr = __ATTR_RO(compressor);
+@@ -4153,6 +5492,8 @@ static struct kobj_attribute compressor_attr = __ATTR_RO(compressor);
  #ifdef CONFIG_MEMCOMP_DEBUG_STATS
  static struct kobj_attribute placement_events_attr =
  	__ATTR_RO(placement_events);
@@ -1565,7 +1592,7 @@ index b4468d25c..a9317ee51 100644
  static struct kobj_attribute events_attr = __ATTR_RO(events);
  static struct kobj_attribute admission_events_attr =
  	__ATTR_RO(admission_events);
-@@ -4168,6 +5482,7 @@ static struct attribute *memcomp_attrs[] = {
+@@ -4168,6 +5509,7 @@ static struct attribute *memcomp_attrs[] = {
  	MEMCOMP_RECOMP_ATTRS
  #ifdef CONFIG_MEMCOMP_DEBUG_STATS
  	&placement_events_attr.attr,
@@ -1575,10 +1602,10 @@ index b4468d25c..a9317ee51 100644
  	&context_events_attr.attr,
 diff --git a/mm/memcomp/defrag.h b/mm/memcomp/defrag.h
 new file mode 100644
-index 000000000..39374f48c
+index 000000000..1d3cd2212
 --- /dev/null
 +++ b/mm/memcomp/defrag.h
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,168 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _MM_MEMCOMP_DEFRAG_H
 +#define _MM_MEMCOMP_DEFRAG_H
@@ -1718,6 +1745,11 @@ index 000000000..39374f48c
 +		unsigned int used;
 +		int ret;
 +
++#ifdef CONFIG_OP13_AUTOSWAP
++		/* A paused walk still has work at the current cursor. */
++		if (memcomp_get_swapd_pause())
++			return true;
++#endif
 +		result = mc16_scan_next(cursor, MEMCOMP_WRITEBACK_DEFRAG_SCAN -
 +					scanned, &ref, &used);
 +		scanned += used;
@@ -1744,10 +1776,10 @@ index 000000000..39374f48c
 +#endif /* _MM_MEMCOMP_DEFRAG_H */
 diff --git a/mm/memcomp/drain.h b/mm/memcomp/drain.h
 new file mode 100644
-index 000000000..3c85f7d89
+index 000000000..1be2d6616
 --- /dev/null
 +++ b/mm/memcomp/drain.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,89 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _MM_MEMCOMP_DRAIN_H
 +#define _MM_MEMCOMP_DRAIN_H
@@ -1771,6 +1803,10 @@ index 000000000..3c85f7d89
 +		bool found;
 +		int ret;
 +
++#ifdef CONFIG_OP13_AUTOSWAP
++		if (memcomp_get_swapd_pause())
++			break;
++#endif
 +		/* Leave headroom before claiming ownership under T. */
 +		if (mc16_writeback_batch_full()) {
 +			ret = mc16_writeback_batch_flush(freedp);
@@ -1781,6 +1817,8 @@ index 000000000..3c85f7d89
 +					*write_retp = ret;
 +				break;
 +			}
++			/* Recheck the pause after waiting for the full batch. */
++			continue;
 +		}
 +		budget = min_t(unsigned long, limit - scanned, UINT_MAX);
 +		before = budget;

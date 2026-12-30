@@ -270,7 +270,7 @@ diff --git a/fs/f2fs/file.c b/fs/f2fs/file.c
 diff --git a/include/linux/memcomp.h b/include/linux/memcomp.h
 --- a/include/linux/memcomp.h
 +++ b/include/linux/memcomp.h
-@@ -45,6 +45,38 @@
+@@ -45,6 +45,40 @@
  };
  
  #ifdef CONFIG_MEMCOMP
@@ -303,6 +303,8 @@ diff --git a/include/linux/memcomp.h b/include/linux/memcomp.h
 +void memcomp_writeback_set_quota_day(u64 bytes);
 +u64 memcomp_writeback_get_quota_day(void);
 +#ifdef CONFIG_OP13_AUTOSWAP
++bool memcomp_get_swapd_pause(void);
++void memcomp_set_swapd_pause(bool paused);
 +bool memcomp_writeback_begin_io(void);
 +void memcomp_writeback_end_io(bool success, unsigned int pages);
 +#endif
@@ -372,13 +374,26 @@ diff --git a/mm/Makefile b/mm/Makefile
 diff --git a/mm/memcomp.c b/mm/memcomp.c
 --- a/mm/memcomp.c
 +++ b/mm/memcomp.c
-@@ -4797,6 +4797,242 @@
+@@ -504,6 +504,13 @@
+ /* Serializes compressor selection and publication of an async pool. */
+ static DEFINE_MUTEX(memcomp_select_lock);
+ 
++/* Serialize pause transitions with drain queueing and slot reservations. */
++static DEFINE_SPINLOCK(memcomp_bridge_wb_lock);
++#ifdef CONFIG_OP13_AUTOSWAP
++/* Odd while paused. A pause/resume pair can span a single batch flush. */
++static atomic_t memcomp_bridge_swapd_seq = ATOMIC_INIT(0);
++#endif
++
+ static bool memcomp_is_enabled(void)
+ {
+ 	/* Pairs with the init-time store publishing all backing resources. */
+@@ -4824,6 +4831,284 @@
  static unsigned int memcomp_max_stored_pct = 75;
  module_param_named(max_stored_pct, memcomp_max_stored_pct, uint, 0644);
  
 +/* 查询路径更新峰值，不给压缩热路径增加原子操作。 */
 +static atomic64_t memcomp_pool_peak_bytes = ATOMIC64_INIT(0);
-+static DEFINE_SPINLOCK(memcomp_bridge_wb_lock);
 +static bool memcomp_bridge_wb_enabled = true;
 +static bool memcomp_bridge_dev_life;
 +static u64 memcomp_bridge_quota_day;
@@ -459,13 +474,56 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
 +}
 +
 +#ifdef CONFIG_OP13_AUTOSWAP
++bool memcomp_get_swapd_pause(void)
++{
++	return atomic_read(&memcomp_bridge_swapd_seq) & 1;
++}
++
++static bool memcomp_writeback_pending(void)
++{
++	int nid;
++
++	if (memcomp_writeback_defrag_due())
++		WRITE_ONCE(memcomp_writeback_defrag_armed, true);
++	if (READ_ONCE(memcomp_writeback_defrag_armed))
++		return true;
++	for_each_node_state(nid, N_MEMORY)
++		if (READ_ONCE(memcomp_writeback_carry[nid]))
++			return true;
++	return false;
++}
++
++void memcomp_set_swapd_pause(bool paused)
++{
++	scoped_guard(spinlock_irqsave, &memcomp_bridge_wb_lock) {
++		if (memcomp_get_swapd_pause() == paused)
++			return;
++		atomic_inc(&memcomp_bridge_swapd_seq);
++		if (paused && memcomp_is_enabled())
++			cancel_delayed_work(&memcomp_writeback_drain_work);
++	}
++	if (!paused && memcomp_is_enabled() && memcomp_writeback_allowed() &&
++	    memcomp_writeback_pending())
++		memcomp_writeback_queue_drain();
++
++#if IS_ENABLED(CONFIG_LZ4_COMPRESS) && IS_ENABLED(CONFIG_LZ4_DECOMPRESS) && \
++	IS_REACHABLE(CONFIG_LZ4HC_COMPRESS)
++	spin_lock(&memcomp_recomp_lock);
++	if (paused)
++		memcomp_recomp_cancel_if_idle_locked();
++	else
++		memcomp_recomp_kick_locked();
++	spin_unlock(&memcomp_recomp_lock);
++#endif
++}
++
 +bool memcomp_writeback_begin_io(void)
 +{
 +	unsigned long flags;
 +	bool allowed;
 +
 +	spin_lock_irqsave(&memcomp_bridge_wb_lock, flags);
-+	allowed = memcomp_bridge_wb_allowed_locked();
++	allowed = !memcomp_get_swapd_pause() && memcomp_bridge_wb_allowed_locked();
 +	if (allowed && memcomp_bridge_quota_day) {
 +		u64 remaining = memcomp_bridge_quota_day -
 +			memcomp_bridge_wb_daily_bytes;
@@ -615,7 +673,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  void memcomp_tune_swappiness(int *swappiness)
  {
  	u64 limit;
-@@ -4811,10 +5047,7 @@
+@@ -4838,10 +5123,7 @@
  		*swappiness = 0;
  		return;
  	}
@@ -627,6 +685,49 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  }
  
  bool memcomp_throttle_direct_reclaim_bypass(void)
+diff --git a/mm/memcomp/recomp.h b/mm/memcomp/recomp.h
+--- a/mm/memcomp/recomp.h
++++ b/mm/memcomp/recomp.h
+@@ -69,6 +69,10 @@
+ 
+ static inline bool memcomp_recomp_active(void)
+ {
++#ifdef CONFIG_OP13_AUTOSWAP
++	if (memcomp_get_swapd_pause())
++		return false;
++#endif
+ 	return smp_load_acquire(&memcomp_recomp.ready) &&
+ 	       (READ_ONCE(memcomp_recomp.enabled) || mc16_dedup_active()) &&
+ 	       static_branch_likely(&memcomp_direct_lz4);
+@@ -501,17 +505,15 @@
+ 	pr_warn("cold recompression off: no workspace\n");
+ }
+ 
+-#ifdef CONFIG_SYSFS
+-static void memcomp_recomp_kick_locked(void)
++static inline void memcomp_recomp_kick_locked(void)
+ {
+ 	lockdep_assert_held(&memcomp_recomp_lock);
+-	if (!smp_load_acquire(&memcomp_recomp.ready) ||
+-	    !static_branch_likely(&memcomp_direct_lz4))
++	if (!memcomp_recomp_active())
+ 		return;
+ 	mod_delayed_work(system_power_efficient_wq, &memcomp_recomp.work, 0);
+ }
+ 
+-static void memcomp_recomp_cancel_if_idle_locked(void)
++static inline void memcomp_recomp_cancel_if_idle_locked(void)
+ {
+ 	lockdep_assert_held(&memcomp_recomp_lock);
+ 	if (!smp_load_acquire(&memcomp_recomp.ready) || memcomp_recomp_active())
+@@ -519,6 +521,7 @@
+ 	cancel_delayed_work(&memcomp_recomp.work);
+ }
+ 
++#ifdef CONFIG_SYSFS
+ static ssize_t recomp_enable_show(struct kobject *kobj,
+ 				  struct kobj_attribute *attr, char *buf)
+ {
 diff --git a/mm/op13_autoswap.c b/mm/op13_autoswap.c
 new file mode 100644
 --- /dev/null
@@ -1334,7 +1435,7 @@ diff --git a/mm/op13_bridge.h b/mm/op13_bridge.h
 new file mode 100644
 --- /dev/null
 +++ b/mm/op13_bridge.h
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,410 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _MM_OP13_BRIDGE_H
 +#define _MM_OP13_BRIDGE_H
@@ -1342,6 +1443,7 @@ new file mode 100644
 +#define OP13_BRIDGE_ATTRIBUTES(X) \
 +	X(hybridswap_core_enable, 0644) \
 +	X(hybridswap_enable, 0664) \
++	X(hybridswap_swapd_pause, 0664) \
 +	X(hybridswap_loop_device, 0664) \
 +	X(hybridswap_zram_increase, 0664) \
 +	X(hybridswap_dev_life, 0664) \
@@ -1430,6 +1532,8 @@ new file mode 100644
 +		return sysfs_emit(buf, "hybridswap %s reclaim_in %s swapd %s\n",
 +			enabled ? "enable" : "disable", (enabled && reclaim) ? "enable" : "disable",
 +			enabled ? "enable" : "disable");
++	case OP13_ATTR_hybridswap_swapd_pause:
++		return sysfs_emit(buf, "%d\n", memcomp_get_swapd_pause() ? 1 : 0);
 +	case OP13_ATTR_hybridswap_loop_device:
 +		mutex_lock(&op13_bridge_lock);
 +		len = sysfs_emit(buf, "%s\n", op13_loop_device);
@@ -1506,6 +1610,11 @@ new file mode 100644
 +			op13_requested_enabled && op13_bridge_enabled);
 +		op13_request_activation_locked();
 +		mutex_unlock(&op13_bridge_lock);
++		break;
++	case OP13_ATTR_hybridswap_swapd_pause:
++		err = kstrtobool(buf, &value);
++		if (!err)
++			memcomp_set_swapd_pause(value);
 +		break;
 +	case OP13_ATTR_hybridswap_loop_device: {
 +		size_t n = len;
